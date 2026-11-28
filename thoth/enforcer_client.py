@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import threading
+import time
 from typing import Any
 import uuid
 
@@ -13,7 +15,7 @@ import httpx
 from thoth.http_diagnostics import auth_failure_hint, extract_http_error_detail
 from thoth.local_scan import load_scanner
 from thoth.logging_config import configure_thoth_logging_from_env
-from thoth.models import DecisionType, EnforcementDecision, HumanExplanation, ThothConfig
+from thoth.models import DecisionType, EnforcementDecision, EnforcementMode, HumanExplanation, ThothConfig
 from thoth.usage import restore_pending_usage, take_pending_usage
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,182 @@ REQUEST_TOO_LARGE_REASON = (
     "enforcer_request_too_large: the request is larger than the enforcer accepts, so the action is not allowed; "
     "use smaller tool arguments or ask a reviewer for a held action"
 )
+
+
+# Observe mode: a request the SDK cannot build is still recorded by the enforcer, as a second,
+# small request that carries a closed class name and no arguments. Only an enforcer that says
+# so on GET /health receives it; any other answer means "not supported" and nothing is sent.
+CLIENT_REQUEST_ERROR_CAPABILITY = "client_request_error"
+_CAPABILITY_TTL_SECONDS = 600.0  # a clean 2xx answer, supported or not
+_CAPABILITY_FAILURE_TTL_SECONDS = 60.0  # an error, timeout, redirect, non-2xx or unreadable body
+_HEALTH_BODY_LIMIT = 64 * 1024
+_FLAGGED_TIMEOUT = httpx.Timeout(2.0)
+_NODE_BUDGET = 100_000
+# What a flagged request keeps when the client has any data handling configured.
+_FLAGGED_IDENTIFIER_FIELDS = frozenset(
+    {
+        "agent_id",
+        "tenant_id",
+        "user_id",
+        "tool_name",
+        "session_id",
+        "session_tool_calls",
+        "approved_scope",
+        "environment",
+        "enforcement_mode",
+        "identity_binding",
+        "enforcement_trace_id",
+        "action_attestation_id",
+        "client_request_error",
+        "data_classification",
+    }
+)
+_capability_cache: dict[str, tuple[bool, float]] = {}
+_capability_lock = threading.Lock()
+_warned: set[str] = set()
+
+
+def _reset_capability_cache() -> None:
+    """Forget what enforcers reported and which warnings were logged (tests)."""
+    with _capability_lock:
+        _capability_cache.clear()
+        _warned.clear()
+
+
+def _warn_once(key: str, message: str, *args: Any) -> None:
+    with _capability_lock:
+        if key in _warned:
+            return
+        _warned.add(key)
+    logger.warning(message, *args)
+
+
+def _has_non_finite_number(value: Any) -> bool:
+    """Walk arguments (iteratively, so depth cannot fail it) looking for NaN or an infinity."""
+    stack: list[Any] = [value]
+    seen: set[int] = set()
+    visited = 0
+    while stack:
+        node = stack.pop()
+        if isinstance(node, float):
+            if not math.isfinite(node):
+                return True
+            continue
+        if isinstance(node, dict):
+            children: Any = node.values()
+        elif isinstance(node, (list, tuple)):
+            children = node
+        else:
+            continue
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        visited += len(node)
+        if visited > _NODE_BUDGET:
+            return False
+        stack.extend(children)
+    return False
+
+
+def _classify_build_error(exc: BaseException, tool_args: dict[str, Any] | None) -> str:
+    """Map a failed encode to the closed set the enforcer accepts, from the error type and a walk
+    of the arguments, never from the error text (which can quote part of a value)."""
+    if isinstance(exc, RecursionError):
+        return "too_deep"
+    if isinstance(exc, ValueError) and _has_non_finite_number(tool_args):
+        return "non_finite_number"
+    return "unserialisable_value"
+
+
+_PROBE_FAILED = (False, False)
+
+
+def _health_request(http: Any) -> httpx.Request:
+    """GET /health without credentials: the endpoint is unauthenticated, and a redirect must
+    never carry the key."""
+    request = http.build_request("GET", "/health", timeout=_FLAGGED_TIMEOUT)
+    for name in ("x-api-key", "authorization"):
+        if name in request.headers:
+            del request.headers[name]
+    return request
+
+
+def _health_status_ok(resp: httpx.Response) -> bool:
+    if not resp.is_success:
+        return False
+    declared = resp.headers.get("content-length")
+    return not (declared is not None and declared.isdigit() and int(declared) > _HEALTH_BODY_LIMIT)
+
+
+def _capability_from_body(body: bytes) -> tuple[bool, bool]:
+    """(supported, clean). A malformed body is not a clean answer."""
+    try:
+        parsed = json.loads(body)
+    except Exception:
+        return _PROBE_FAILED
+    if not isinstance(parsed, dict):
+        return _PROBE_FAILED
+    capabilities = parsed.get("capabilities")
+    return (isinstance(capabilities, dict) and capabilities.get(CLIENT_REQUEST_ERROR_CAPABILITY) is True, True)
+
+
+def _probe_health(http: httpx.Client) -> tuple[bool, bool]:
+    """Read GET /health once: (supported, clean). Only a clean 2xx answer is cached for long."""
+    try:
+        response = http.send(_health_request(http), stream=True, follow_redirects=False)
+        try:
+            if not _health_status_ok(response):
+                return _PROBE_FAILED
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > _HEALTH_BODY_LIMIT:
+                    return _PROBE_FAILED
+            return _capability_from_body(body)
+        finally:
+            response.close()
+    except Exception:
+        return _PROBE_FAILED
+
+
+async def _aprobe_health(http: httpx.AsyncClient) -> tuple[bool, bool]:
+    """Async twin of ``_probe_health``."""
+    try:
+        response = await http.send(_health_request(http), stream=True, follow_redirects=False)
+        try:
+            if not _health_status_ok(response):
+                return _PROBE_FAILED
+            body = b""
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > _HEALTH_BODY_LIMIT:
+                    return _PROBE_FAILED
+            return _capability_from_body(body)
+        finally:
+            await response.aclose()
+    except Exception:
+        return _PROBE_FAILED
+
+
+def _cached_capability(key: str) -> bool | None:
+    with _capability_lock:
+        entry = _capability_cache.get(key)
+    if entry is not None and entry[1] > time.monotonic():
+        return entry[0]
+    return None
+
+
+def _store_capability(key: str, supported: bool, clean: bool = True) -> bool:
+    ttl = _CAPABILITY_TTL_SECONDS if clean else _CAPABILITY_FAILURE_TTL_SECONDS
+    with _capability_lock:
+        _capability_cache[key] = (supported, time.monotonic() + ttl)
+    if not supported:
+        _warn_once(
+            f"unsupported:{key}",
+            "thoth: the enforcer does not report support for client_request_error; in observe mode a "
+            "request that cannot be built is not recorded (the call still runs)",
+        )
+    return supported
 
 
 def _encode_request(payload: dict[str, Any]) -> bytes:
@@ -161,6 +339,7 @@ class EnforcerClient:
         tool_args: dict[str, Any] | None = None,
         action_attestation_id: str | None = None,
         usage: dict[str, Any] | None = None,
+        client_request_error: str | None = None,
     ) -> dict[str, Any]:
         trace_id = self._config.enforcement_trace_id or session_id
         attestation_id = action_attestation_id or self._config.action_attestation_id or str(uuid.uuid4())
@@ -193,6 +372,11 @@ class EnforcerClient:
         }
         if metadata:
             payload["metadata"] = metadata
+        if client_request_error is not None:
+            # A flagged request never carries arguments, a scan of them or usage.
+            payload["client_request_error"] = client_request_error
+            tool_args = None
+            usage = None
         if tool_args is not None:
             payload["tool_args"] = tool_args
         if usage:
@@ -218,7 +402,12 @@ class EnforcerClient:
             payload["auth_context"] = auth_context
         if self._config.delegation_context:
             payload["delegation_context"] = dict(self._config.delegation_context)
-        if self._data_handling is not None and self._data_handling.tool_arguments is not None and self._config.data_handling_local_scan is not False:
+        if (
+            client_request_error is None
+            and self._data_handling is not None
+            and self._data_handling.tool_arguments is not None
+            and self._config.data_handling_local_scan is not False
+        ):
             # Scan the raw arguments before they are withheld. Only counts, categories,
             # hostnames and recipient domains are reported; a check that cannot finish is
             # left out so Thoth sees it as missing rather than clean.
@@ -226,6 +415,18 @@ class EnforcerClient:
             findings = scanner.client_findings(tool_name, tool_args if tool_args is not None else {}, metadata or None) if scanner is not None else None
             if findings is not None:
                 payload["client_findings"] = findings
+        if client_request_error is not None and self._data_handling is not None:
+            # This request skips the data-handling transform, so it must not carry free text the
+            # workspace withholds: identifiers only (data_classification is a label, kept).
+            flagged = {k: v for k, v in payload.items() if k in _FLAGGED_IDENTIFIER_FIELDS}
+            # identity_binding can hold arbitrary configured keys: send only the default ids.
+            ids = {
+                "agent_id": self._config.agent_id,
+                "tenant_id": self._config.tenant_id,
+                "user_id": self._config.user_id,
+            }
+            flagged["identity_binding"] = {k: v for k, v in ids.items() if v}
+            return flagged
         if self._data_handling is not None:
             # Last, so nothing added above reaches the wire untransformed. The
             # explain payload is built on this one, so it is covered too.
@@ -265,6 +466,78 @@ class EnforcerClient:
         )
         return payload
 
+    def _flagged_body(
+        self,
+        kind: str,
+        tool_name: str,
+        session_id: str,
+        tool_calls: list[str],
+        action_attestation_id: str | None,
+    ) -> bytes | None:
+        """The argument-free request, or None when it should not be sent: not observe mode, or the
+        culprit is outside the arguments so this cannot be built either, or it is over the limit."""
+        if self._config.enforcement != EnforcementMode.OBSERVE:
+            return None
+        try:
+            body = _encode_request(
+                self._payload(
+                    tool_name,
+                    session_id,
+                    tool_calls,
+                    action_attestation_id=action_attestation_id,
+                    client_request_error=kind,
+                )
+            )
+        except Exception as exc:
+            _warn_once("flagged-unbuildable", "thoth: could not build the observe record for a request that could not be built (error=%s)", type(exc).__name__)
+            return None
+        return body if len(body) <= MAX_REQUEST_BYTES else None
+
+    def _record_unbuildable(
+        self,
+        kind: str,
+        tool_name: str,
+        session_id: str,
+        tool_calls: list[str],
+        action_attestation_id: str | None,
+    ) -> None:
+        """Observe only: tell the enforcer a call could not be built. Never raises, never retries,
+        and the answer is ignored. The call is not affected whatever happens here."""
+        try:
+            body = self._flagged_body(kind, tool_name, session_id, tool_calls, action_attestation_id)
+            if body is None:
+                return
+            key = str(getattr(self._http, "base_url", ""))
+            supported = _cached_capability(key)
+            if supported is None:
+                supported = _store_capability(key, *_probe_health(self._http))
+            if supported:
+                self._http.post("/v1/enforce", content=body, headers={"Content-Type": "application/json"}, timeout=_FLAGGED_TIMEOUT)
+        except Exception as exc:
+            _warn_once("flagged-send", "thoth: could not send the observe record for a request that could not be built (error=%s)", type(exc).__name__)
+
+    async def _arecord_unbuildable(
+        self,
+        kind: str,
+        tool_name: str,
+        session_id: str,
+        tool_calls: list[str],
+        action_attestation_id: str | None,
+    ) -> None:
+        """Async twin of ``_record_unbuildable``."""
+        try:
+            body = self._flagged_body(kind, tool_name, session_id, tool_calls, action_attestation_id)
+            if body is None:
+                return
+            key = str(getattr(self._http, "base_url", ""))
+            supported = _cached_capability(key)
+            if supported is None:
+                supported = _store_capability(key, *await _aprobe_health(self._async_http))
+            if supported:
+                await self._async_http.post("/v1/enforce", content=body, headers={"Content-Type": "application/json"}, timeout=_FLAGGED_TIMEOUT)
+        except Exception as exc:
+            _warn_once("flagged-send", "thoth: could not send the observe record for a request that could not be built (error=%s)", type(exc).__name__)
+
     def check(
         self,
         tool_name: str,
@@ -287,10 +560,13 @@ class EnforcerClient:
                 )
             )
         except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-            return _unbuildable_request(exc, usage, tool_name)
+            decision = _unbuildable_request(exc, usage, tool_name)
+            self._record_unbuildable(_classify_build_error(exc, tool_args), tool_name, session_id, tool_calls, action_attestation_id)
+            return decision
         try:
             if len(body) > MAX_REQUEST_BYTES:
                 restore_pending_usage(usage)
+                self._record_unbuildable("too_large", tool_name, session_id, tool_calls, action_attestation_id)
                 return _blocked_with_reason(REQUEST_TOO_LARGE_REASON)
             resp = self._http.post(
                 "/v1/enforce",
@@ -366,10 +642,13 @@ class EnforcerClient:
                 )
             )
         except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-            return _unbuildable_request(exc, usage, tool_name)
+            decision = _unbuildable_request(exc, usage, tool_name)
+            await self._arecord_unbuildable(_classify_build_error(exc, tool_args), tool_name, session_id, tool_calls, action_attestation_id)
+            return decision
         try:
             if len(body) > MAX_REQUEST_BYTES:
                 restore_pending_usage(usage)
+                await self._arecord_unbuildable("too_large", tool_name, session_id, tool_calls, action_attestation_id)
                 return _blocked_with_reason(REQUEST_TOO_LARGE_REASON)
             resp = await self._async_http.post(
                 "/v1/enforce",
