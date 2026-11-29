@@ -139,7 +139,7 @@ _HEALTH_PATH = "/health"
 def _health_request(http: Any, path: str = _HEALTH_PATH) -> httpx.Request:
     """GET a capabilities path without credentials: both endpoints are unauthenticated, and a
     redirect must never carry the key."""
-    request = http.build_request("GET", path, timeout=_FLAGGED_TIMEOUT)
+    request: httpx.Request = http.build_request("GET", path, timeout=_FLAGGED_TIMEOUT)
     for name in ("x-api-key", "authorization"):
         if name in request.headers:
             del request.headers[name]
