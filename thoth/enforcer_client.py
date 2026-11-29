@@ -105,7 +105,7 @@ def _has_non_finite_number(value: Any) -> bool:
             continue
         if isinstance(node, dict):
             children: Any = node.values()
-        elif isinstance(node, (list, tuple)):
+        elif isinstance(node, list | tuple):
             children = node
         else:
             continue
