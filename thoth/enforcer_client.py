@@ -45,7 +45,8 @@ REQUEST_TOO_LARGE_REASON = (
 
 # Observe mode: a request the SDK cannot build is still recorded by the enforcer, as a second,
 # small request that carries a closed class name and no arguments. Only an enforcer that says
-# so on GET /health receives it; any other answer means "not supported" and nothing is sent.
+# so on GET /v1/capabilities (or, for an older or customer-hosted enforcer, GET /health) receives it;
+# any other answer means "not supported" and nothing is sent.
 CLIENT_REQUEST_ERROR_CAPABILITY = "client_request_error"
 _CAPABILITY_TTL_SECONDS = 600.0  # a clean 2xx answer, supported or not
 _CAPABILITY_FAILURE_TTL_SECONDS = 60.0  # an error, timeout, redirect, non-2xx or unreadable body
@@ -129,12 +130,16 @@ def _classify_build_error(exc: BaseException, tool_args: dict[str, Any] | None) 
 
 
 _PROBE_FAILED = (False, False)
+# The hosted proxy sends /v1/* to the enforcer but /health to another service, so the enforcer's
+# capabilities are read from /v1/capabilities first; /health is the fallback for an enforcer without it.
+_CAPABILITIES_PATH = "/v1/capabilities"
+_HEALTH_PATH = "/health"
 
 
-def _health_request(http: Any) -> httpx.Request:
-    """GET /health without credentials: the endpoint is unauthenticated, and a redirect must
-    never carry the key."""
-    request = http.build_request("GET", "/health", timeout=_FLAGGED_TIMEOUT)
+def _health_request(http: Any, path: str = _HEALTH_PATH) -> httpx.Request:
+    """GET a capabilities path without credentials: both endpoints are unauthenticated, and a
+    redirect must never carry the key."""
+    request = http.build_request("GET", path, timeout=_FLAGGED_TIMEOUT)
     for name in ("x-api-key", "authorization"):
         if name in request.headers:
             del request.headers[name]
@@ -160,10 +165,10 @@ def _capability_from_body(body: bytes) -> tuple[bool, bool]:
     return (isinstance(capabilities, dict) and capabilities.get(CLIENT_REQUEST_ERROR_CAPABILITY) is True, True)
 
 
-def _probe_health(http: httpx.Client) -> tuple[bool, bool]:
-    """Read GET /health once: (supported, clean). Only a clean 2xx answer is cached for long."""
+def _probe_path(http: httpx.Client, path: str) -> tuple[bool, bool]:
+    """Read one capabilities path once: (supported, clean). Only a clean 2xx answer is cached for long."""
     try:
-        response = http.send(_health_request(http), stream=True, follow_redirects=False)
+        response = http.send(_health_request(http, path), stream=True, follow_redirects=False)
         try:
             if not _health_status_ok(response):
                 return _PROBE_FAILED
@@ -179,10 +184,18 @@ def _probe_health(http: httpx.Client) -> tuple[bool, bool]:
         return _PROBE_FAILED
 
 
-async def _aprobe_health(http: httpx.AsyncClient) -> tuple[bool, bool]:
-    """Async twin of ``_probe_health``."""
+def _probe_health(http: httpx.Client) -> tuple[bool, bool]:
+    """(supported, clean): /v1/capabilities first, then /health unless the first said supported."""
+    answer = _probe_path(http, _CAPABILITIES_PATH)
+    if answer == (True, True):
+        return answer
+    return _probe_path(http, _HEALTH_PATH)
+
+
+async def _aprobe_path(http: httpx.AsyncClient, path: str) -> tuple[bool, bool]:
+    """Async twin of ``_probe_path``."""
     try:
-        response = await http.send(_health_request(http), stream=True, follow_redirects=False)
+        response = await http.send(_health_request(http, path), stream=True, follow_redirects=False)
         try:
             if not _health_status_ok(response):
                 return _PROBE_FAILED
@@ -196,6 +209,14 @@ async def _aprobe_health(http: httpx.AsyncClient) -> tuple[bool, bool]:
             await response.aclose()
     except Exception:
         return _PROBE_FAILED
+
+
+async def _aprobe_health(http: httpx.AsyncClient) -> tuple[bool, bool]:
+    """Async twin of ``_probe_health``."""
+    answer = await _aprobe_path(http, _CAPABILITIES_PATH)
+    if answer == (True, True):
+        return answer
+    return await _aprobe_path(http, _HEALTH_PATH)
 
 
 def _cached_capability(key: str) -> bool | None:

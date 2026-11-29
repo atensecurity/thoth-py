@@ -40,7 +40,9 @@ def _config(mode: EnforcementMode = EnforcementMode.OBSERVE, **extra: Any) -> Th
 class _Enforcer:
     """A mock enforcer that records every request it receives."""
 
-    def __init__(self, *, health=None, health_status=200, post_status=200, post_exc=None, health_exc=None) -> None:
+    def __init__(self, *, health=None, health_status=200, post_status=200, post_exc=None, health_exc=None, serves_v1=False) -> None:
+        # By default this is an older enforcer: /v1/capabilities answers 404 and only /health has the answer.
+        self.serves_v1 = serves_v1
         self.health = {"status": "ok", "capabilities": {"client_request_error": True}} if health is None else health
         self.health_status = health_status
         self.post_status = post_status
@@ -52,6 +54,8 @@ class _Enforcer:
     def handler(self, request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             self.gets.append(request)
+            if request.url.path == "/v1/capabilities" and not self.serves_v1:
+                return httpx.Response(404, json={"detail": "Not Found"})
             if self.health_exc is not None:
                 raise self.health_exc
             return httpx.Response(self.health_status, json=self.health)
@@ -59,6 +63,10 @@ class _Enforcer:
         if self.post_exc is not None:
             raise self.post_exc
         return httpx.Response(self.post_status, json={"decision": "ALLOW", "reason": "observe_mode"})
+
+    @property
+    def health_gets(self) -> list[httpx.Request]:
+        return [r for r in self.gets if r.url.path == "/health"]
 
     def bodies(self) -> list[dict]:
         return [json.loads(r.content) for r in self.posts]
@@ -129,7 +137,7 @@ def test_observe_sends_one_flagged_request_sync(name, caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger="thoth"):
         decision = client.check("read:data", session_id="sess-1", tool_calls=[], tool_args=args)
 
-    assert [r.url.path for r in enforcer.gets] == ["/health"]
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities", "/health"]
     assert [r.url.path for r in enforcer.posts] == ["/v1/enforce"]
     _assert_flagged(enforcer.bodies()[0], expected)
     # The local answer is as before: observe logs it and the tool still runs.
@@ -146,7 +154,7 @@ async def test_observe_sends_one_flagged_request_async(name, caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger="thoth"):
         decision = await client.acheck("read:data", session_id="sess-1", tool_calls=[], tool_args=args)
 
-    assert [r.url.path for r in enforcer.gets] == ["/health"]
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities", "/health"]
     assert len(enforcer.posts) == 1
     _assert_flagged(enforcer.bodies()[0], expected)
     assert decision.is_block
@@ -218,7 +226,7 @@ def test_capability_is_read_once_and_cached_across_clients_and_calls() -> None:
     other = _client(enforcer)
     for c in (client, client, other):
         c.check("read:data", session_id="sess-1", tool_calls=[], tool_args=NAN)
-    assert len(enforcer.gets) == 1
+    assert len(enforcer.health_gets) == 1
     assert len(enforcer.posts) == 3
 
 
@@ -230,10 +238,10 @@ def test_capability_cache_expires_after_ten_minutes(monkeypatch) -> None:
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     now[0] += 9 * 60
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(enforcer.gets) == 1
+    assert len(enforcer.health_gets) == 1
     now[0] += 2 * 60
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(enforcer.gets) == 2
+    assert len(enforcer.health_gets) == 2
 
 
 def test_healthy_calls_never_read_health() -> None:
@@ -273,7 +281,7 @@ def test_unsupported_enforcer_sends_nothing_and_behaves_as_today(kwargs, caplog)
     assert "request could not be built" in (d1.reason or "")
     assert usage.take_pending_usage() == {"prompt_tokens": 4, "completion_tokens": 1}
     # The unsupported answer is cached, and logged once.
-    assert len(enforcer.gets) == 1
+    assert len(enforcer.health_gets) == 1
     assert sum("client_request_error" in r.getMessage() for r in caplog.records) == 1
     assert CANARY not in caplog.text
 
@@ -454,11 +462,12 @@ def test_health_is_read_without_credentials_and_without_following_redirects() ->
     )
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     gets = [r for r in seen if r.method == "GET"]
-    assert len(gets) == 1
-    assert "x-api-key" not in gets[0].headers
-    assert "authorization" not in gets[0].headers
-    # A redirect is not followed, and means unsupported.
-    assert [r.method for r in seen] == ["GET"]
+    assert [r.url.path for r in gets] == ["/v1/capabilities", "/health"]
+    for get in gets:
+        assert "x-api-key" not in get.headers
+        assert "authorization" not in get.headers
+    # A redirect is not followed on either path, and means unsupported.
+    assert [r.method for r in seen] == ["GET", "GET"]
 
 
 async def test_health_is_read_without_credentials_async() -> None:
@@ -477,8 +486,8 @@ async def test_health_is_read_without_credentials_async() -> None:
     )
     await client.acheck("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     gets = [r for r in seen if r.method == "GET"]
-    assert "x-api-key" not in gets[0].headers
-    assert "authorization" not in gets[0].headers
+    assert gets
+    assert all("x-api-key" not in g.headers and "authorization" not in g.headers for g in gets)
     # The enforce request itself still carries the key.
     assert next(r for r in seen if r.method == "POST").headers["x-api-key"] == "k-secret"
 
@@ -501,7 +510,7 @@ def test_oversized_or_malformed_health_body_is_unsupported() -> None:
             async_http=httpx.AsyncClient(transport=transport, base_url=BASE),
         )
         client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-        assert seen == ["GET"]
+        assert seen == ["GET", "GET"]
 
 
 def test_health_failures_are_cached_for_a_minute_and_clean_answers_for_ten(monkeypatch) -> None:
@@ -512,10 +521,10 @@ def test_health_failures_are_cached_for_a_minute_and_clean_answers_for_ten(monke
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     now[0] += 50
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(failing.gets) == 1
+    assert len(failing.health_gets) == 1
     now[0] += 20
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(failing.gets) == 2
+    assert len(failing.health_gets) == 2
 
     enforcer_client._reset_capability_cache()
     clean = _Enforcer(health={"status": "ok"})
@@ -523,10 +532,10 @@ def test_health_failures_are_cached_for_a_minute_and_clean_answers_for_ten(monke
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     now[0] += 120
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(clean.gets) == 1
+    assert len(clean.health_gets) == 1
     now[0] += 500
     client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
-    assert len(clean.gets) == 2
+    assert len(clean.health_gets) == 2
 
 
 def test_prompts_only_data_handling_sends_identifiers_only_end_to_end() -> None:
@@ -545,3 +554,58 @@ def test_failure_logs_do_not_echo_values(caplog) -> None:
     with caplog.at_level(logging.DEBUG, logger="thoth"):
         client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
     assert CANARY not in caplog.text
+
+
+def test_the_v1_capabilities_path_is_read_first_and_is_enough() -> None:
+    enforcer = _Enforcer(serves_v1=True)
+    client = _client(enforcer)
+    client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities"]
+    assert len(enforcer.posts) == 1
+    assert enforcer.bodies()[0]["client_request_error"] == "non_finite_number"
+
+
+def test_an_older_enforcer_is_read_on_health_after_a_404_on_the_v1_path() -> None:
+    enforcer = _Enforcer(serves_v1=False)
+    client = _client(enforcer)
+    client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities", "/health"]
+    assert len(enforcer.posts) == 1
+
+
+def test_a_v1_path_that_says_unsupported_falls_back_to_health() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            seen.append(request.url.path)
+            supported = request.url.path == "/health"
+            return httpx.Response(200, json={"capabilities": {"client_request_error": supported}})
+        seen.append("POST")
+        return httpx.Response(200, json={"decision": "ALLOW", "reason": "observe_mode"})
+
+    transport = httpx.MockTransport(handler)
+    client = EnforcerClient(
+        _config(),
+        http=httpx.Client(transport=transport, base_url=BASE),
+        async_http=httpx.AsyncClient(transport=transport, base_url=BASE),
+    )
+    client.check("read:data", session_id="s", tool_calls=[], tool_args=NAN)
+    assert seen == ["/v1/capabilities", "/health", "POST"]
+
+
+async def test_the_async_probe_reads_the_v1_path_first() -> None:
+    enforcer = _Enforcer(serves_v1=True)
+    client = _client(enforcer)
+    await client.acheck("read:data", session_id="s", tool_calls=[], tool_args=NAN)
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities"]
+    assert len(enforcer.posts) == 1
+
+
+async def test_the_async_probe_falls_back_to_health() -> None:
+    enforcer = _Enforcer(serves_v1=False)
+    client = _client(enforcer)
+    await client.acheck("read:data", session_id="s", tool_calls=[], tool_args=NAN)
+    assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities", "/health"]
+    assert len(enforcer.posts) == 1
+
