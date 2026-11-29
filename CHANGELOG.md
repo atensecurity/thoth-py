@@ -4,6 +4,19 @@ All notable changes to `atensec-thoth` are documented in this file.
 
 ## Unreleased
 
+## 0.9.0 - 2026-11-28
+
+### Added
+
+- In observe mode a call whose request cannot be built (a non-finite number, a value that is not valid JSON, arguments nested too deeply, or a body over 4 MiB) is now recorded. The call is handled
+  exactly as before and the tool still runs; the SDK then sends one second, small request to the enforcer that names the failure class
+  (`non_finite_number`, `unserialisable_value`, `too_deep` or `too_large`) and carries
+  no tool arguments, no findings, no data handling and no usage, so the call appears in the
+  would-have-blocked summary. Enforce mode sends nothing extra. When the client has any data handling
+  configured, the request carries identifiers only (agent, tenant, user, tool, session, trace and attestation ids, scope, environment, mode,
+  the data classification label, and an identity binding rebuilt from the agent, tenant and user ids).
+  The request goes only to an enforcer that reports support: the SDK reads `GET /health` (no credentials, no redirects, at most 64 KiB, 2 second timeout), caches a clean answer for 10 minutes and a failure for 60 seconds, and sends nothing, logging one warning, when `capabilities.client_request_error` is not `true`. **That is the case until the platform release that carries the matching enforcer change is deployed;** until then behaviour is exactly as before (the known limit under 0.8.0 still applies).
+
 ## 0.8.0 - 2026-11-28
 
 ### Changed
