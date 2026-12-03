@@ -6,6 +6,8 @@ All notable changes to `atensec-thoth` are documented in this file.
 
 ## 0.9.1 - 2026-11-29
 
+Requires platform: v0.6.44
+
 ### Fixed
 
 - The check that decides whether observe mode may send the record for a request that cannot be
