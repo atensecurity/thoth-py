@@ -1,0 +1,80 @@
+{
+  "billing_refusal": {
+    "description": "How every SDK answers a 402 from POST /v1/enforce. A 402 whose body is a billing_error blocks with the runtime's own message and the reason code billing_<code>, whatever the fail-open setting: fail-open covers outages, not an unpaid or exhausted workspace. Any other 402 is an ordinary rejection. Each case is run with fail-open on and off, and the answer is the same.",
+    "default_message": "Thoth billing requires attention before governed actions can continue.",
+    "default_code": "billing_error",
+    "rejection_reason": "enforcer rejected request (status=402)",
+    "cases": [
+      {
+        "name": "usage limit reached carries its message and code",
+        "status": 402,
+        "body": "{\"type\":\"error\",\"error\":{\"type\":\"billing_error\",\"code\":\"usage_limit_reached\",\"message\":\"Your Thoth workspace has used its governed actions for this period. Upgrade your plan or buy more actions at https://app.atensecurity.com/settings?section=billing.\",\"upgrade_url\":\"https://app.atensecurity.com/settings?section=billing\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "Your Thoth workspace has used its governed actions for this period. Upgrade your plan or buy more actions at https://app.atensecurity.com/settings?section=billing.",
+          "decision_reason_code": "billing_usage_limit_reached"
+        }
+      },
+      {
+        "name": "a billing error without a message uses the default message",
+        "status": 402,
+        "body": "{\"error\":{\"type\":\"billing_error\",\"code\":\"payment_failed\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "Thoth billing requires attention before governed actions can continue.",
+          "decision_reason_code": "billing_payment_failed"
+        }
+      },
+      {
+        "name": "a billing error with an empty message uses the default message",
+        "status": 402,
+        "body": "{\"error\":{\"type\":\"billing_error\",\"code\":\"payment_failed\",\"message\":\"\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "Thoth billing requires attention before governed actions can continue.",
+          "decision_reason_code": "billing_payment_failed"
+        }
+      },
+      {
+        "name": "a billing error without a code uses the default code",
+        "status": 402,
+        "body": "{\"error\":{\"type\":\"billing_error\",\"message\":\"Add a payment method to continue.\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "Add a payment method to continue.",
+          "decision_reason_code": "billing_billing_error"
+        }
+      },
+      {
+        "name": "a 402 whose error is another type is an ordinary rejection",
+        "status": 402,
+        "body": "{\"error\":{\"type\":\"payment_required\",\"message\":\"not a billing error\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "enforcer rejected request (status=402)",
+          "decision_reason_code": null
+        }
+      },
+      {
+        "name": "a 402 with a plain text body is an ordinary rejection",
+        "status": 402,
+        "body": "payment required",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "enforcer rejected request (status=402)",
+          "decision_reason_code": null
+        }
+      },
+      {
+        "name": "a billing_error body on another status is an ordinary rejection",
+        "status": 403,
+        "body": "{\"error\":{\"type\":\"billing_error\",\"code\":\"usage_limit_reached\",\"message\":\"not read on a 403\"}}",
+        "expect": {
+          "decision": "BLOCK",
+          "reason": "enforcer rejected request (status=403)",
+          "decision_reason_code": null
+        }
+      }
+    ]
+  }
+}

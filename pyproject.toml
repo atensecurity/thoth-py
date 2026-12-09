@@ -11,7 +11,8 @@ install_dev = "poetry install --with dev"
 lint = "poetry run ruff check --fix ."
 lock = "poetry lock --no-cache --regenerate"
 precommit = ["lint"]
-run_all = {sequence = ["install", "lint", "test"]}
+# Every step runs even when an earlier one fails, and the task still fails: a lint or type error must not hide the tests.
+run_all = {sequence = ["install", "lint", "test"], ignore_fail = "return_non_zero"}
 test = "poetry run pytest -rav ."
 update = "poetry update --no-interaction"
 
@@ -75,6 +76,13 @@ exclude = [
   "examples/"
 ]
 target-version = "py312"
+
+[tool.ruff.lint]
+# This package is linted twice in CI: first from libs/ with that project's older ruff, which reads
+# this file but does not have PLC0415 enabled, then here with the ruff pinned below, which reports
+# it. Without this line the older ruff's `--fix` deletes the `# noqa: PLC0415` comments as unused
+# and this project's lint then fails on the lazy imports they cover.
+external = ["PLC0415"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/instrumentor.py" = ["PLC0415"]
