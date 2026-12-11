@@ -46,9 +46,8 @@ Requires platform: v0.6.44
 
 ### Fixed
 
-- Security fix in fail-open handling: a response the SDK cannot read, or a request it cannot build,
-  now blocks the call instead of allowing it. Upgrade if you use fail-open.
-- Security fix in step-up handling: a hold counts as resolved only on an explicit answer from Thoth.
+- Security fix in fail-open handling. Upgrade if you use fail-open.
+- Security fix in step-up handling. Upgrade.
 - With the Anthropic Python package older than 1.0, `thoth.init()` no longer raises. It logs a
   warning that Anthropic tools are not governed and to upgrade to 1.x.
 
@@ -71,12 +70,9 @@ Requires platform: v0.6.44
 
 ### Fixed
 
-- Security fix in argument handling: a call Thoth modifies or redacts, including a held call that is
-  then approved, now runs with the modified arguments in every call shape. Upgrade.
+- Security fix in argument handling for calls Thoth modifies or redacts. Upgrade.
 - Observe mode now sends each call to Thoth, which records what would have been held or blocked.
   The tool always runs with its original arguments.
-- Enforce, explain and hold-status requests send the API key in both `X-Api-Key` and
-  `Authorization: Bearer`.
 - The copy of the tool arguments sent to Thoth keeps its structure (Pydantic models, dataclasses,
   sets and enums), so a policy sees the same fields the tool does.
 - `ThothPolicyViolation` and `ThothDeferredError` can be copied and pickled.
@@ -100,8 +96,7 @@ Requires platform: v0.6.44
 ### Fixed
 
 - `acting_for(user, session_id=...)`: two users who name the same session never share one in Thoth.
-- Security fix in the Claude Agent SDK integration: `instrument_claude_agent_sdk_options` now checks
-  every tool call, including tools in `allowed_tools`. Upgrade.
+- Security fix in the Claude Agent SDK integration (`instrument_claude_agent_sdk_options`). Upgrade.
 
 ### Added
 
@@ -147,8 +142,7 @@ Requires platform: v0.6.44
 
 ### Security
 
-- A server response whose action or trace ID contradicts the request now fails closed before the
-  tool executes.
+- Security fix in how the SDK checks a server response against its request. Upgrade.
 
 ### Added
 
@@ -182,8 +176,9 @@ Requires platform: v0.6.44
 
 ### Changed
 
-- Added an opt-in fail-open mode via `ThothConfig.fail_open` / `THOTH_FAIL_OPEN` for when Thoth
-  cannot be reached. Authentication failures always block.
+- Added an opt-in fail-open mode via `ThothConfig.fail_open` for when Thoth cannot be reached.
+  Authentication failures always block. (The `THOTH_FAIL_OPEN` variable this release also read is
+  no longer read from 0.10.0.)
 - Added LangGraph instrumentation APIs: `instrument_langgraph()`, `instrument_tool_node()` and
   `@thoth_graph`.
 - Added a local development mode.
