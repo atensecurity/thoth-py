@@ -4,6 +4,8 @@ All notable changes to `atensec-thoth` are documented in this file.
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-11
+
 ### Changed
 
 - **Upgrade note: fail-open is now set in code only.** The SDK no longer reads `THOTH_FAIL_OPEN`. If
