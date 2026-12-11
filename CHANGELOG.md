@@ -4,6 +4,27 @@ All notable changes to `atensec-thoth` are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Upgrade note: the SDK now always applies Thoth's decision; the client's enforcement setting no
+  longer changes it.** Until now, a client set to `enforcement="observe"` in code asked Thoth and
+  then ran the tool whatever Thoth answered. Now a BLOCK refuses the call, a STEP_UP holds it until
+  a person decides, a MODIFY applies the rewrite or refuses, and a DEFER refuses, whatever the
+  client sets. If your code sets observe against an agent whose mode in Thoth is enforce, those
+  calls are now blocked or held. To observe an agent, set its mode in Thoth: in the dashboard, with
+  `thothctl agents mode set --agent-id <id> --mode observe`, with the Terraform resource
+  `thoth_agent_enforcement`, or through the configuration MCP server's `preview_enforcement_mode`. A
+  signed-in admin makes that change; an API key cannot move an agent toward observe, and the
+  organisation's enforcement floor can forbid it. An agent observing in Thoth gets ALLOW, and what
+  enforcing would have done is recorded in Thoth, so it loses nothing. The option stays for
+  compatibility and only labels the request; set to anything other than `block`, the SDK logs one
+  warning. The same applies to the `enforcement=` parameter of `instrument`, `instrument_anthropic`,
+  `instrument_openai`, `instrument_toolchain`, `instrument_claude_agent_sdk` and
+  `instrument_langgraph`; `step_up` and `progressive` were labels already. `thoth.init()` is
+  unchanged: it always sent `block`. With observe set in code, an enforcer failure now blocks unless
+  fail-open is set in code, and a call whose request cannot be built is blocked; it is still
+  recorded without its arguments.
+
 ## 0.10.0 - 2026-12-11
 
 ### Changed

@@ -409,8 +409,9 @@ def instrument_anthropic(
         approved_scope: List of tool names that are in-policy.
         tenant_id: Your Thoth tenant identifier.
         user_id: User initiating the session. Defaults to ``"system"``.
-        enforcement: ``"observe"`` | ``"block"`` | ``"step_up"`` |
-            ``"progressive"`` (default: ``"block"``).
+        enforcement: Kept for compatibility; it only labels the request
+            (default: ``"block"``). Whether the agent observes or enforces is
+            set in Thoth for the agent, and the SDK applies Thoth's decision.
         api_key: Thoth API key (or set ``THOTH_API_KEY`` env var).
         api_url: Optional tenant API base URL for both event ingestion and
             policy checks.
@@ -506,8 +507,9 @@ def instrument_openai(
         approved_scope: List of tool names that are in-policy.
         tenant_id: Your Thoth tenant identifier.
         user_id: User initiating the session. Defaults to ``"system"``.
-        enforcement: ``"observe"`` | ``"block"`` | ``"step_up"`` |
-            ``"progressive"`` (default: ``"block"``).
+        enforcement: Kept for compatibility; it only labels the request
+            (default: ``"block"``). Whether the agent observes or enforces is
+            set in Thoth for the agent, and the SDK applies Thoth's decision.
         api_key: Thoth API key (or set ``THOTH_API_KEY`` env var).
         api_url: Optional tenant API base URL for both event ingestion and
             policy checks.

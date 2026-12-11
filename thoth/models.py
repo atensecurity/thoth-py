@@ -120,6 +120,8 @@ class ThothConfig(BaseModel):
     approved_scope: list[str]
     tenant_id: str
     user_id: str = "system"
+    # Kept for compatibility; only labels the request. Whether the agent observes or enforces is set in
+    # Thoth for the agent, and the SDK applies Thoth's decision. A value other than BLOCK logs one warning.
     enforcement: EnforcementMode = EnforcementMode.BLOCK
     # Supply THOTH_API_KEY to use Aten's managed service.
     # Events are sent over HTTPS; no AWS credentials required.

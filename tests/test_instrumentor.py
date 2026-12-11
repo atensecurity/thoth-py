@@ -208,13 +208,13 @@ def test_instrument_uses_event_ingest_token_env_var(monkeypatch: pytest.MonkeyPa
 
 def test_instrument_toolchain_wraps_nested_methods():
     toolchain = {"datadog": NestedToolchain()}
-    with patch("thoth.instrumentor.EnforcerClient"), patch("thoth.instrumentor.HttpEmitter"):
+    with patch("thoth.instrumentor.EnforcerClient") as enforcer_cls, patch("thoth.instrumentor.HttpEmitter"):
+        enforcer_cls.return_value.check.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
         governed = thoth.instrument_toolchain(
             toolchain,
             agent_id="my-agent",
             approved_scope=["datadog.fetch", "datadog.parse"],
             tenant_id="trantor",
-            enforcement="observe",
             api_url="https://enforcer.example",
         )
 
@@ -233,13 +233,13 @@ def test_instrument_anthropic_wraps_nested_tool_dict():
             "cloudtrail": lambda payload: payload.get("signal_id"),
         }
     }
-    with patch("thoth.instrumentor.EnforcerClient"), patch("thoth.instrumentor.HttpEmitter"):
+    with patch("thoth.instrumentor.EnforcerClient") as enforcer_cls, patch("thoth.instrumentor.HttpEmitter"):
+        enforcer_cls.return_value.check.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
         governed = thoth.instrument_anthropic(
             tool_fns,
             agent_id="my-agent",
             approved_scope=["data_sources.cloudtrail"],
             tenant_id="trantor",
-            enforcement="observe",
             api_url="https://enforcer.example",
         )
 
@@ -262,13 +262,13 @@ def test_instrument_anthropic_auto_depth_wraps_deep_nested_tool():
     cursor["cloudtrail"] = lambda payload: payload.get("signal_id")
 
     tool_name = ".".join(path_parts + ["cloudtrail"])
-    with patch("thoth.instrumentor.EnforcerClient"), patch("thoth.instrumentor.HttpEmitter"):
+    with patch("thoth.instrumentor.EnforcerClient") as enforcer_cls, patch("thoth.instrumentor.HttpEmitter"):
+        enforcer_cls.return_value.check.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
         governed = thoth.instrument_anthropic(
             tool_fns,
             agent_id="my-agent",
             approved_scope=[tool_name],
             tenant_id="trantor",
-            enforcement="observe",
             api_url="https://enforcer.example",
         )
 

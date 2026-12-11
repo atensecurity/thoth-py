@@ -766,62 +766,56 @@ def test_defer_raises_policy_violation(config):
     tool.assert_not_called()
 
 
-def test_observe_mode_allows_out_of_scope(config):
-    config.enforcement = EnforcementMode.OBSERVE
-    session = SessionContext(config)
-    emitter = MagicMock(spec=SqsEmitter)
-    # Observe still asks the enforcer (it records what it would have done) but
-    # never acts on the answer.
-    enforcer = MagicMock(spec=EnforcerClient)
-    enforcer.check.return_value = EnforcementDecision(decision=DecisionType.BLOCK, reason="would block")
-    step_up = MagicMock(spec=StepUpClient)
+# The client's enforcement setting only labels the request. Whether an agent observes or
+# enforces is set in Thoth for the agent, and the SDK applies whatever Thoth returns.
+CLIENT_MODES = [EnforcementMode.OBSERVE, EnforcementMode.STEP_UP, EnforcementMode.PROGRESSIVE]
 
-    t = Tracer(config=config, session=session, emitter=emitter, enforcer=enforcer, step_up=step_up)
+
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+def test_client_mode_does_not_run_a_blocked_call(config, mode):
+    config.enforcement = mode
+    emitter = MagicMock(spec=SqsEmitter)
+    enforcer = MagicMock(spec=EnforcerClient)
+    enforcer.check.return_value = EnforcementDecision(decision=DecisionType.BLOCK, reason="blocked by policy")
+    step_up = MagicMock(spec=StepUpClient)
+    t = Tracer(config=config, session=SessionContext(config), emitter=emitter, enforcer=enforcer, step_up=step_up)
     tool = MagicMock(return_value="ok")
-    wrapped = t.wrap_tool("write:s3", tool)
-    result = wrapped()
-    assert result == "ok"
+
+    with pytest.raises(ThothPolicyViolation, match="blocked by policy"):
+        t.wrap_tool("write:s3", tool)("x")
+
+    tool.assert_not_called()
     enforcer.check.assert_called_once()
     step_up.wait.assert_not_called()
-    post_event = emitter.emit.call_args_list[-1].args[0]
-    assert "authorization_decision" not in post_event.metadata
-    assert "decision_reason_code" not in post_event.metadata
-    assert "decision_evidence" not in post_event.metadata
-    retained = json.loads(json.dumps(telemetry_event(post_event)))
-    assert retained["enforcement_mode"] == "observe"
-    assert "authorization_decision" not in retained["metadata"]
-    assert "decision_reason_code" not in retained["metadata"]
-    assert "decision_evidence" not in retained["metadata"]
+    block_event = emitter.emit.call_args_list[-1].args[0]
+    assert block_event.metadata["event_phase"] == "block"
+    retained = json.loads(json.dumps(telemetry_event(block_event)))
+    assert retained["enforcement_mode"] == mode.value
 
 
 @pytest.mark.asyncio
-async def test_observe_mode_async_post_has_no_fabricated_decision(config):
-    config.enforcement = EnforcementMode.OBSERVE
-    emitter = MagicMock(spec=SqsEmitter)
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+async def test_client_mode_does_not_run_a_blocked_call_async(config, mode):
+    config.enforcement = mode
     enforcer = MagicMock(spec=EnforcerClient)
-    enforcer.acheck = AsyncMock(return_value=EnforcementDecision(decision=DecisionType.BLOCK, reason="would block"))
+    enforcer.acheck = AsyncMock(return_value=EnforcementDecision(decision=DecisionType.BLOCK, reason="blocked by policy"))
     tracer = Tracer(
         config=config,
         session=SessionContext(config),
-        emitter=emitter,
+        emitter=MagicMock(spec=SqsEmitter),
         enforcer=enforcer,
         step_up=MagicMock(spec=StepUpClient),
     )
+    calls: list[str] = []
 
     async def tool() -> str:
+        calls.append("ran")
         return "ok"
 
-    assert await tracer.wrap_tool("write:s3", tool)() == "ok"
+    with pytest.raises(ThothPolicyViolation, match="blocked by policy"):
+        await tracer.wrap_tool("write:s3", tool)()
+    assert calls == []
     enforcer.acheck.assert_awaited_once()
-    post_event = emitter.emit.call_args_list[-1].args[0]
-    assert "authorization_decision" not in post_event.metadata
-    assert "decision_reason_code" not in post_event.metadata
-    assert "decision_evidence" not in post_event.metadata
-    retained = json.loads(json.dumps(telemetry_event(post_event)))
-    assert retained["enforcement_mode"] == "observe"
-    assert "authorization_decision" not in retained["metadata"]
-    assert "decision_reason_code" not in retained["metadata"]
-    assert "decision_evidence" not in retained["metadata"]
 
 
 @pytest.mark.asyncio
@@ -1118,10 +1112,11 @@ async def test_async_held_call_that_is_approved_runs_with_the_arguments_redacted
     assert calls == [{"body": "[REDACTED]"}]
 
 
-def test_observe_mode_runs_the_call_when_the_enforcer_fails(config):
+def test_observe_label_does_not_run_the_call_when_the_enforcer_fails_closed(config):
+    # An enforcer failure is handled by fail-open, set in code; the mode label no longer lets the call through.
     config.enforcement = EnforcementMode.OBSERVE
     enforcer = MagicMock(spec=EnforcerClient)
-    enforcer.check.side_effect = RuntimeError("enforcer down")
+    enforcer.check.return_value = EnforcementDecision(decision=DecisionType.BLOCK, reason="enforcer unavailable (fail-closed)")
     t = Tracer(
         config=config,
         session=SessionContext(config),
@@ -1131,21 +1126,127 @@ def test_observe_mode_runs_the_call_when_the_enforcer_fails(config):
     )
     tool = MagicMock(return_value="ok")
 
-    assert t.wrap_tool("write:s3", tool)("x") == "ok"
-    tool.assert_called_once_with("x")
+    with pytest.raises(ThothPolicyViolation, match="fail-closed"):
+        t.wrap_tool("write:s3", tool)("x")
+    tool.assert_not_called()
 
 
-def test_observe_mode_ignores_a_hold_and_a_modification(config):
-    config.enforcement = EnforcementMode.OBSERVE
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+def test_client_mode_holds_a_step_up_and_applies_its_rewrite(config, mode):
+    config.enforcement = mode
     enforcer = MagicMock(spec=EnforcerClient)
     enforcer.check.return_value = EnforcementDecision.model_validate(
         {"decision": "STEP_UP", "hold_token": "tok_1", "modified_tool_args": {"input": "[REDACTED]"}}
     )
     step_up = MagicMock(spec=StepUpClient)
+    step_up.wait.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
     t = Tracer(config=config, session=SessionContext(config), emitter=MagicMock(spec=SqsEmitter), enforcer=enforcer, step_up=step_up)
     tool = MagicMock(return_value="ok")
 
-    assert t.wrap_tool("send:email", tool)("original") == "ok"
+    assert t.wrap_tool("send:email", tool)(input="original") == "ok"
 
-    tool.assert_called_once_with("original")
-    step_up.wait.assert_not_called()
+    step_up.wait.assert_called_once_with("tok_1")
+    tool.assert_called_once_with(input="[REDACTED]")
+
+
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+def test_client_mode_refuses_a_step_up_that_is_denied(config, mode):
+    config.enforcement = mode
+    enforcer = MagicMock(spec=EnforcerClient)
+    enforcer.check.return_value = EnforcementDecision(decision=DecisionType.STEP_UP, hold_token="tok_1")
+    step_up = MagicMock(spec=StepUpClient)
+    step_up.wait.return_value = EnforcementDecision(decision=DecisionType.BLOCK, reason="approver declined")
+    t = Tracer(config=config, session=SessionContext(config), emitter=MagicMock(spec=SqsEmitter), enforcer=enforcer, step_up=step_up)
+    tool = MagicMock(return_value="ok")
+
+    with pytest.raises(ThothPolicyViolation):
+        t.wrap_tool("send:email", tool)("x")
+    step_up.wait.assert_called_once_with("tok_1")
+    tool.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+def test_client_mode_runs_an_allowed_call(config, mode):
+    config.enforcement = mode
+    enforcer = MagicMock(spec=EnforcerClient)
+    enforcer.check.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
+    t = Tracer(config=config, session=SessionContext(config), emitter=MagicMock(spec=SqsEmitter), enforcer=enforcer, step_up=MagicMock(spec=StepUpClient))
+    tool = MagicMock(return_value="ok")
+
+    assert t.wrap_tool("read:data", tool)("x") == "ok"
+    tool.assert_called_once_with("x")
+
+
+@pytest.mark.parametrize("mode", [EnforcementMode.BLOCK, *CLIENT_MODES])
+def test_an_agent_observing_in_thoth_runs_with_its_shadow_decision(config, mode):
+    # The server answers ALLOW for an agent whose mode in Thoth is observe, and keeps what
+    # enforcing would have done in decision_evidence.shadow_decision.
+    config.enforcement = mode
+    emitter = MagicMock(spec=SqsEmitter)
+    enforcer = MagicMock(spec=EnforcerClient)
+    enforcer.check.return_value = EnforcementDecision(
+        decision=DecisionType.ALLOW,
+        authorization_decision="ALLOW",
+        decision_evidence={"shadow_decision": {"decision": "BLOCK", "reason_code": "policy_block", "matched_rule_ids": []}},
+    )
+    t = Tracer(config=config, session=SessionContext(config), emitter=emitter, enforcer=enforcer, step_up=MagicMock(spec=StepUpClient))
+    tool = MagicMock(return_value="ok")
+
+    assert t.wrap_tool("write:s3", tool)("x") == "ok"
+    tool.assert_called_once_with("x")
+    post_event = emitter.emit.call_args_list[-1].args[0]
+    assert post_event.metadata["authorization_decision"] == "ALLOW"
+    assert post_event.metadata["decision_evidence"]["shadow_decision"]["decision"] == "BLOCK"
+
+
+@respx.mock
+def test_observe_label_is_sent_and_a_server_block_refuses(caplog):
+    from thoth import enforcer_client
+
+    enforcer_client._reset_capability_cache()
+    config = ThothConfig(
+        agent_id="test-agent",
+        approved_scope=["read:data"],
+        tenant_id="trantor",
+        enforcement=EnforcementMode.OBSERVE,
+        api_url="https://enforcer.example",
+    )
+    sent: list[dict] = []
+
+    def enforce(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"decision": "BLOCK", "reason": "blocked by policy"})
+
+    respx.post("https://enforcer.example/v1/enforce").mock(side_effect=enforce)
+    respx.post("https://enforcer.example/v1/explain").mock(return_value=httpx.Response(404))
+    with caplog.at_level(logging.WARNING, logger="thoth"):
+        enforcer = EnforcerClient(config)
+        EnforcerClient(config)
+        EnforcerClient(config.model_copy(update={"enforcement": EnforcementMode.PROGRESSIVE}))
+    t = Tracer(
+        config=config,
+        session=SessionContext(config),
+        emitter=MagicMock(spec=SqsEmitter),
+        enforcer=enforcer,
+        step_up=MagicMock(spec=StepUpClient),
+    )
+    tool = MagicMock(return_value="ok")
+
+    with pytest.raises(ThothPolicyViolation):
+        t.wrap_tool("write:s3", tool)("x")
+
+    tool.assert_not_called()
+    assert sent[0]["enforcement_mode"] == "observe"
+    warnings = [r for r in caplog.records if "no longer changes enforcement" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "set in Thoth for the agent" in warnings[0].getMessage()
+    enforcer_client._reset_capability_cache()
+
+
+def test_no_client_mode_warning_for_the_default(caplog):
+    from thoth import enforcer_client
+
+    enforcer_client._reset_capability_cache()
+    with caplog.at_level(logging.WARNING, logger="thoth"):
+        EnforcerClient(ThothConfig(agent_id="a", approved_scope=[], tenant_id="t", api_url="https://enforcer.example"))
+    assert "no longer changes enforcement" not in caplog.text

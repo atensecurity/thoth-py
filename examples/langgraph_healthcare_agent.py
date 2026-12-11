@@ -13,7 +13,9 @@ Optional env vars:
     THOTH_API_KEY        (not used with --mock)
     THOTH_TENANT_ID      (default: abridge)
     THOTH_USER_ID        (default: clinician@example.com)
-    THOTH_ENFORCEMENT    (default: step_up with --mock, block otherwise)
+
+Whether the agent observes or enforces is set in Thoth for the agent, not here: the SDK
+applies Thoth's decision. With --mock, the mock clients hold write_to_ehr for step-up.
 """
 
 from __future__ import annotations
@@ -113,13 +115,13 @@ def write_to_ehr(patient_id: str, note: str, visit_id: str) -> dict[str, Any]:
 
 
 def build_settings(*, mock: bool) -> RuntimeSettings:
-    enforcement_default = "step_up" if mock else "block"
     return RuntimeSettings(
         tenant_id=os.getenv("THOTH_TENANT_ID", "abridge").strip() or "abridge",
         user_id=os.getenv("THOTH_USER_ID", "clinician@example.com").strip() or "clinician@example.com",
         api_url=(os.getenv("THOTH_API_URL") or "").strip() or None,
         api_key=(os.getenv("THOTH_API_KEY") or "").strip() or None,
-        enforcement=(os.getenv("THOTH_ENFORCEMENT") or enforcement_default).strip().lower(),
+        # Selects the mock clients' answers only; a live run applies Thoth's decision.
+        enforcement="step_up" if mock else "block",
         mock=mock,
     )
 
@@ -252,7 +254,6 @@ def build_graph(settings: RuntimeSettings):
             approved_scope=approved_scope,
             tenant_id=settings.tenant_id,
             user_id=settings.user_id,
-            enforcement=settings.enforcement,
             api_key=settings.api_key,
             api_url=settings.api_url,
             session_intent="clinical-workflow-automation",

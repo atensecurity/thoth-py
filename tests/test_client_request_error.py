@@ -140,7 +140,7 @@ def test_observe_sends_one_flagged_request_sync(name, caplog) -> None:
     assert [r.url.path for r in enforcer.gets] == ["/v1/capabilities", "/health"]
     assert [r.url.path for r in enforcer.posts] == ["/v1/enforce"]
     _assert_flagged(enforcer.bodies()[0], expected)
-    # The local answer is as before: observe logs it and the tool still runs.
+    # The local answer blocks: the SDK applies it whatever the client's mode label says.
     assert decision.is_block
     assert CANARY not in caplog.text
 

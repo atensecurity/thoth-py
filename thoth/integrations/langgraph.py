@@ -24,7 +24,6 @@ from thoth.logging_config import configure_thoth_logging_from_env
 from thoth.models import (
     DEFAULT_API_URL,
     BehavioralEvent,
-    DecisionType,
     EnforcementDecision,
     EnforcementMode,
     EventType,
@@ -462,36 +461,6 @@ class _LangGraphRuntime:
 
         return wrapped
 
-    def _observe_mode_allow(self, tool_name: str, decision: EnforcementDecision) -> EnforcementDecision:
-        if decision.reason and "unavailable" in decision.reason.lower():
-            logger.warning(
-                "thoth: enforcer unavailable in observe mode, allowing tool=%s",
-                tool_name,
-            )
-        return EnforcementDecision(
-            decision=DecisionType.ALLOW,
-            reason=decision.reason or "observe mode allows execution",
-            authorization_decision="ALLOW",
-            enforcement_trace_id=decision.enforcement_trace_id,
-            action_attestation_id=decision.action_attestation_id,
-            decision_reason_code=decision.decision_reason_code,
-            action_classification=decision.action_classification,
-            latency_ms=decision.latency_ms,
-            pack_id=decision.pack_id,
-            pack_version=decision.pack_version,
-            rule_version=decision.rule_version,
-            regulatory_regimes=decision.regulatory_regimes,
-            matched_rule_ids=decision.matched_rule_ids,
-            matched_control_ids=decision.matched_control_ids,
-            policy_references=decision.policy_references,
-            model_signals=decision.model_signals,
-            fastml_features=decision.fastml_features,
-            score_components=decision.score_components,
-            top_contributors=decision.top_contributors,
-            decision_evidence=decision.decision_evidence,
-            receipt=decision.receipt,
-        )
-
     def _enforce_sync(
         self,
         tool_name: str,
@@ -512,9 +481,6 @@ class _LangGraphRuntime:
         decision = _bind_action_decision(tool_name, decision, action_attestation_id)
         self._log_decision(tool_name, decision, async_path=False)
         step_up_initial: EnforcementDecision | None = None
-
-        if self._config.enforcement == EnforcementMode.OBSERVE:
-            return call_args, call_kwargs, self._observe_mode_allow(tool_name, decision)
 
         if decision.is_step_up and decision.hold_token:
             step_up_initial = decision
@@ -588,9 +554,6 @@ class _LangGraphRuntime:
         decision = _bind_action_decision(tool_name, decision, action_attestation_id)
         self._log_decision(tool_name, decision, async_path=True)
         step_up_initial: EnforcementDecision | None = None
-
-        if self._config.enforcement == EnforcementMode.OBSERVE:
-            return call_args, call_kwargs, self._observe_mode_allow(tool_name, decision)
 
         if decision.is_step_up and decision.hold_token:
             step_up_initial = decision
@@ -976,7 +939,8 @@ def instrument_langgraph(
         approved_scope: Tool names allowed by policy.
         tenant_id: Your Thoth tenant identifier.
         user_id: User initiating the session (default: ``"system"``).
-        enforcement: ``"observe"``, ``"block"``, ``"step_up"``, or ``"progressive"``.
+        enforcement: Kept for compatibility; it only labels the request. Whether the agent
+            observes or enforces is set in Thoth for the agent, and the SDK applies Thoth's decision.
         api_key: Thoth API key (or ``THOTH_API_KEY`` env var).
         api_url: Thoth API URL (or ``THOTH_API_URL`` env var).
         session_id: Optional fixed session ID. Generated if omitted.

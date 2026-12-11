@@ -459,12 +459,12 @@ def test_response_for_another_action_cannot_authorize_execution(runtime, path, p
 
 @pytest.mark.parametrize("echo", ["missing", "matching", "mismatched"])
 @pytest.mark.asyncio
-async def test_observe_mode_preserves_policy_semantics_but_rejects_wrong_action(runtime, echo):
+async def test_observe_label_applies_a_block_and_rejects_wrong_action(runtime, echo):
     enforcer, _, emitter = runtime
     effects = []
 
     def execute(text: str) -> str:
-        """Observe mode still executes valid policy denials."""
+        """The observe label no longer runs a call Thoth blocks."""
         effects.append(text)
         return text
 
@@ -474,11 +474,8 @@ async def test_observe_mode_preserves_policy_semantics_but_rejects_wrong_action(
 
     enforcer.acheck.side_effect = decide
     governed = govern(StructuredTool.from_function(execute), enforcement="observe")
-    if echo == "mismatched":
-        with pytest.raises(ThothPolicyViolation):
-            await governed.ainvoke({"text": "value"})
-    else:
-        assert await governed.ainvoke({"text": "value"}) == "value"
-    assert effects == ([] if echo == "mismatched" else ["value"])
+    with pytest.raises(ThothPolicyViolation):
+        await governed.ainvoke({"text": "value"})
+    assert effects == []
     action_id = enforcer.acheck.call_args.kwargs["action_attestation_id"]
     assert {event.metadata["action_attestation_id"] for event in events(emitter)} == {action_id}

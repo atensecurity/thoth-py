@@ -307,7 +307,40 @@ def test_defer_decision(mocked_runtime_clients):
     assert post.metadata["defer_timeout_seconds"] == 30
 
 
-def test_observe_mode_never_blocks(mocked_runtime_clients, caplog):
+@pytest.mark.parametrize("mode", ["observe", "step_up", "progressive"])
+def test_client_mode_does_not_run_a_blocked_call(mocked_runtime_clients, mode):
+    # The client's enforcement only labels the request; whether the agent observes is set in Thoth.
+    ran: list[str] = []
+
+    @tool
+    def run_task(query: str) -> str:
+        """Run task."""
+
+        ran.append(query)
+        return f"ran:{query}"
+
+    mocked_runtime_clients["enforcer"].check.return_value = EnforcementDecision(
+        decision=DecisionType.BLOCK,
+        reason="blocked by policy",
+    )
+
+    governed = instrument_langgraph(
+        [run_task],
+        agent_id="lg-agent",
+        approved_scope=[],
+        tenant_id="trantor",
+        enforcement=mode,
+        api_url="https://enforcer.example",
+    )
+
+    with pytest.raises(ThothPolicyViolation):
+        governed[0].invoke({"query": "x"})
+
+    assert ran == []
+    assert "TOOL_CALL_PRE" in _event_types(mocked_runtime_clients["emitter"])
+
+
+def test_an_agent_observing_in_thoth_runs(mocked_runtime_clients):
     @tool
     def run_task(query: str) -> str:
         """Run task."""
@@ -315,8 +348,8 @@ def test_observe_mode_never_blocks(mocked_runtime_clients, caplog):
         return f"ran:{query}"
 
     mocked_runtime_clients["enforcer"].check.return_value = EnforcementDecision(
-        decision=DecisionType.BLOCK,
-        reason="enforcer unavailable",
+        decision=DecisionType.ALLOW,
+        decision_evidence={"shadow_decision": {"decision": "BLOCK", "reason_code": "policy_block", "matched_rule_ids": []}},
     )
 
     governed = instrument_langgraph(
@@ -328,11 +361,7 @@ def test_observe_mode_never_blocks(mocked_runtime_clients, caplog):
         api_url="https://enforcer.example",
     )
 
-    with caplog.at_level("WARNING"):
-        assert governed[0].invoke({"query": "x"}) == "ran:x"
-
-    assert "observe mode" in caplog.text
-    assert "TOOL_CALL_PRE" in _event_types(mocked_runtime_clients["emitter"])
+    assert governed[0].invoke({"query": "x"}) == "ran:x"
 
 
 def test_fail_closed_block_mode(mocked_runtime_clients):

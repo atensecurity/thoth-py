@@ -387,7 +387,6 @@ governed = thoth.instrument_anthropic(
     approved_scope=["search_docs"],
     tenant_id=os.environ["THOTH_TENANT_ID"],
     user_id="alice@acme.com",
-    enforcement="step_up",
     # THOTH_API_KEY read from env automatically
 )
 
@@ -610,7 +609,6 @@ governed = thoth.instrument_toolchain(
     agent_id="alert-triage-agent",
     approved_scope=["data_sources.cloudtrail", "archive_signal"],
     tenant_id="acme-corp",
-    enforcement="observe",
 )
 
 events = governed["data_sources"].cloudtrail({"signal_id": "sig-123"})
@@ -627,14 +625,16 @@ function_map = thoth.toolchain_function_map(governed)
 
 ## Enforcement Modes
 
-Set via the `enforcement` parameter to `instrument()`.
+Whether an agent observes or enforces is set in Thoth for the agent, not in
+code: in the dashboard, with `thothctl agents mode set`, with the Terraform
+resource `thoth_agent_enforcement`, or through the configuration MCP server. A
+signed-in admin makes that change. The SDK always applies Thoth's decision:
+ALLOW runs the tool, BLOCK and DEFER raise, STEP_UP holds the call until a
+person decides, and MODIFY applies the rewrite or raises.
 
-| Mode | Value | Behavior |
-|---|---|---|
-| Observe | `observe` | All tool calls pass through. Each call is still sent to the enforcer, which records what it would have held or blocked, and events are emitted for audit. No blocking, no step-up. Use for initial rollout and baselining. |
-| Step-Up | `step_up` | Suspicious calls trigger a human approval request (e.g. Slack DM to a reviewer). Tool execution is held until approved or timed out. |
-| Block | `block` | Calls that violate policy raise `ThothPolicyViolation` immediately. |
-| Progressive | `progressive` | Escalating mode. Enforcer chooses the appropriate response per tool call based on policy rules. |
+An agent in observe gets ALLOW for every call, and Thoth records what enforcing
+would have done. The `enforcement` parameter is kept for compatibility and only
+labels the request; a value other than `"block"` logs one warning.
 
 ---
 
@@ -711,13 +711,12 @@ which concurrent call it belongs to.
 Configure timeouts via `ThothConfig`:
 
 ```python
-from thoth.models import ThothConfig, EnforcementMode
+from thoth.models import ThothConfig
 
 config = ThothConfig(
     agent_id="sensitive-agent",
     approved_scope=["delete_record"],
     tenant_id="acme-corp",
-    enforcement=EnforcementMode.STEP_UP,
     step_up_timeout_minutes=5,       # fail fast in production
     step_up_poll_interval_seconds=3,
 )
@@ -848,7 +847,7 @@ returned an argument rewrite although arguments were withheld, which points to a
 | `approved_scope` | `list[str]` | — | Authorization allow-list of tool names this agent may execute. |
 | `tenant_id` | `str` | — | Your Maat tenant ID. |
 | `user_id` | `str` | `"system"` | Identity of the user on whose behalf the agent acts. |
-| `enforcement` | `str` | `"block"` | Enforcement mode: `observe`, `step_up`, `block`, or `progressive`. |
+| `enforcement` | `str` | `"block"` | Kept for compatibility; only labels the request. The agent's mode is set in Thoth. |
 | `api_key` | `str \| None` | `$THOTH_API_KEY` | API key from the Aten dashboard. Events sent over HTTPS — no AWS credentials required. |
 | `event_ingest_token` | `str \| None` | `$THOTH_EVENT_INGEST_TOKEN` | Optional dedicated token sent as `X-Thoth-Event-Ingest-Token` for `/v1/events/batch`. |
 | `api_url` | `str \| None` | `$THOTH_API_URL`, then `https://api.atensecurity.com` | Tenant API base URL used for both event ingestion and policy checks. Enterprise workspaces set their own host. |
@@ -881,7 +880,7 @@ returned an argument rewrite although arguments were withheld, which points to a
 | `approved_scope` | `list[str]` | — | Tool names the agent is authorized to call. |
 | `tenant_id` | `str` | — | Your Maat tenant ID. |
 | `user_id` | `str` | `"system"` | User identity for the session. |
-| `enforcement` | `EnforcementMode` | `BLOCK` | Enforcement mode. |
+| `enforcement` | `EnforcementMode` | `BLOCK` | Kept for compatibility; only labels the request. The agent's mode is set in Thoth. |
 | `api_key` | `str \| None` | `None` | Aten API key. Falls back to `THOTH_API_KEY` env var via `_build_components`. |
 | `event_ingest_token` | `str \| None` | `None` | Optional dedicated token for telemetry ingest. Falls back to `THOTH_EVENT_INGEST_TOKEN`. |
 | `api_url` | `str \| None` | `$THOTH_API_URL`, then `https://api.atensecurity.com` | Tenant API base URL; Enterprise workspaces set their own host. Used for both `/v1/enforce` and `/v1/events/batch`. |

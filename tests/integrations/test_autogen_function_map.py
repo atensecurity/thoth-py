@@ -6,6 +6,7 @@ import pytest
 
 import thoth
 from thoth.integrations.autogen import wrap_autogen_tools
+from thoth.models import DecisionType, EnforcementDecision
 
 
 def search_docs(query: str) -> str:
@@ -13,13 +14,13 @@ def search_docs(query: str) -> str:
 
 
 def test_the_documented_arguments_build_a_governed_map():
-    with patch("thoth.instrumentor.EnforcerClient"), patch("thoth.instrumentor.HttpEmitter"):
+    with patch("thoth.instrumentor.EnforcerClient") as enforcer_cls, patch("thoth.instrumentor.HttpEmitter"):
+        enforcer_cls.return_value.check.return_value = EnforcementDecision(decision=DecisionType.ALLOW)
         governed = wrap_autogen_tools(
             {"search_docs": search_docs},
             agent_id="autogen-assistant",
             approved_scope=["search_docs"],
             tenant_id="acme-corp",
-            enforcement="observe",
             api_url="https://enforcer.example",
         )
     assert governed["search_docs"](query="access control") == "results for access control"

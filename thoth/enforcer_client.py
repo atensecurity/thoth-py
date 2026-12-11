@@ -235,8 +235,7 @@ def _store_capability(key: str, supported: bool, clean: bool = True) -> bool:
     if not supported:
         _warn_once(
             f"unsupported:{key}",
-            "thoth: the enforcer does not report support for client_request_error; in observe mode a "
-            "request that cannot be built is not recorded (the call still runs)",
+            "thoth: the enforcer does not report support for client_request_error; in observe mode a request that cannot be built is not recorded",
         )
     return supported
 
@@ -313,6 +312,16 @@ def _warn_fail_open_env_ignored() -> None:
         )
 
 
+def _warn_client_enforcement_ignored(config: ThothConfig) -> None:
+    if config.enforcement != EnforcementMode.BLOCK:
+        _warn_once(
+            "client-enforcement",
+            "thoth: enforcement=%s is set in code but no longer changes enforcement; whether an agent observes or "
+            "enforces is set in Thoth for the agent, and the SDK applies Thoth's decision",
+            config.enforcement.value,
+        )
+
+
 _billing_logged: set[str] = set()
 
 
@@ -361,6 +370,7 @@ class EnforcerClient:
         key and enforcer URL (see enforcer_http_clients)."""
         configure_thoth_logging_from_env()
         _warn_fail_open_env_ignored()
+        _warn_client_enforcement_ignored(config)
         self._config = config
         # Resolved once: the handler is immutable, so concurrent calls share it.
         self._data_handling = config.data_handling

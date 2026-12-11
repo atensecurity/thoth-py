@@ -21,7 +21,6 @@ from thoth.logging_config import configure_thoth_logging_from_env
 from thoth.models import (
     BehavioralEvent,
     EnforcementDecision,
-    EnforcementMode,
     EventType,
     HumanExplanation,
     SourceType,
@@ -587,9 +586,6 @@ class Tracer:
         Raises ThothPolicyViolation when policy blocks or defers execution.
         """
         kwargs = dict(call_kwargs or {})
-        if self._config.enforcement == EnforcementMode.OBSERVE:
-            self._observe(tool_name, tool_args, action_attestation_id)
-            return _EnforcementOutcome(call_args, kwargs, None)
         pending_tool_calls = list(self._session.tool_calls)
         if not pending_tool_calls or pending_tool_calls[-1] != tool_name:
             pending_tool_calls.append(tool_name)
@@ -706,9 +702,6 @@ class Tracer:
         Raises ThothPolicyViolation when policy blocks or defers execution.
         """
         kwargs = dict(call_kwargs or {})
-        if self._config.enforcement == EnforcementMode.OBSERVE:
-            await self._aobserve(tool_name, tool_args, action_attestation_id)
-            return _EnforcementOutcome(call_args, kwargs, None)
         pending_tool_calls = list(self._session.tool_calls)
         if not pending_tool_calls or pending_tool_calls[-1] != tool_name:
             pending_tool_calls.append(tool_name)
@@ -889,47 +882,6 @@ class Tracer:
             violation_id=violation_id,
         )
         self._emitter.emit(event)
-
-    def _observe(self, tool_name: str, tool_args: dict[str, Any] | None, action_attestation_id: str) -> None:
-        """Ask the enforcer about the call and let it run whatever the answer.
-
-        Observe mode still sends the call to the enforcer: it is the enforcer that
-        records what it would have held or blocked, which is what an operator reads
-        to decide whether an agent is ready to enforce. The answer is only logged;
-        it never blocks, holds or modifies the call, and an enforcer failure is
-        swallowed.
-        """
-        pending_tool_calls = list(self._session.tool_calls)
-        if not pending_tool_calls or pending_tool_calls[-1] != tool_name:
-            pending_tool_calls.append(tool_name)
-        try:
-            decision = self._enforcer.check(
-                tool_name=tool_name,
-                session_id=self._session.session_id,
-                tool_calls=pending_tool_calls,
-                tool_args=tool_args,
-                action_attestation_id=action_attestation_id,
-            )
-            self._log_decision(tool_name, decision, async_path=False, phase="observe", action_attestation_id=action_attestation_id)
-        except Exception:
-            logger.warning("thoth: observe-mode enforcer check failed for %s", tool_name, exc_info=True)
-
-    async def _aobserve(self, tool_name: str, tool_args: dict[str, Any] | None, action_attestation_id: str) -> None:
-        """Async twin of ``_observe``."""
-        pending_tool_calls = list(self._session.tool_calls)
-        if not pending_tool_calls or pending_tool_calls[-1] != tool_name:
-            pending_tool_calls.append(tool_name)
-        try:
-            decision = await self._enforcer.acheck(
-                tool_name=tool_name,
-                session_id=self._session.session_id,
-                tool_calls=pending_tool_calls,
-                tool_args=tool_args,
-                action_attestation_id=action_attestation_id,
-            )
-            self._log_decision(tool_name, decision, async_path=True, phase="observe", action_attestation_id=action_attestation_id)
-        except Exception:
-            logger.warning("thoth: observe-mode enforcer check failed for %s", tool_name, exc_info=True)
 
     def _log_decision(
         self,
