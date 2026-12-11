@@ -937,7 +937,9 @@ def _instrument_with_runtime(graph_or_tools: Any, runtime: _LangGraphRuntime) ->
     if isinstance(graph_or_tools, list):
         return _instrument_tool_list(graph_or_tools, runtime)
     state_graph_type, compiled_graph_type, _ = _require_langgraph()
-    if isinstance(graph_or_tools, (state_graph_type, compiled_graph_type)):
+    if isinstance(graph_or_tools, state_graph_type):
+        return _instrument_graph(graph_or_tools, runtime)
+    if isinstance(graph_or_tools, compiled_graph_type):
         return _instrument_graph(graph_or_tools, runtime)
 
     raise TypeError("graph_or_tools must be a StateGraph, CompiledStateGraph, or list of callables/tools")
