@@ -3,9 +3,10 @@ from __future__ import annotations
 import datetime
 
 import httpx
+import pytest
 
 import thoth
-from thoth import usage
+from thoth import enforcer_client, usage
 from thoth.enforcer_client import MAX_REQUEST_BYTES, EnforcerClient
 from thoth.models import ThothConfig
 
@@ -308,7 +309,7 @@ def _status_response(status: int) -> httpx.Response:
 
 
 def test_fail_closed_outage_statuses_say_unavailable_not_rejected_sync() -> None:
-    for status in (429, 500, 503):
+    for status in (500, 503):
         client = EnforcerClient(_config(fail_open=False))
         client._http = _StubHTTPClient(response=_status_response(status))  # type: ignore[assignment]
 
@@ -331,7 +332,7 @@ def test_fail_closed_client_error_statuses_still_say_rejected_sync() -> None:
 
 async def test_fail_closed_statuses_reasons_async() -> None:
     for status, reason in (
-        (429, "enforcer unavailable (status=429)"),
+        (429, "enforcer rate limited (status=429)"),
         (503, "enforcer unavailable (status=503)"),
         (401, "enforcer rejected request (status=401)"),
     ):
@@ -377,3 +378,83 @@ async def test_very_deep_tool_args_block_and_keep_usage_async() -> None:
         assert decision.is_block, fail_open
         assert "request could not be built" in (decision.reason or "")
         assert usage.take_pending_usage() == {"prompt_tokens": 4, "completion_tokens": 1}
+
+
+@pytest.mark.parametrize("fail_open", [True, False])
+def test_rate_limited_blocks_whatever_the_fail_open_setting_sync(fail_open: bool) -> None:
+    _drain_usage()
+    thoth.report_usage(4, 1)
+    client = EnforcerClient(_config(fail_open=fail_open))
+    client._http = _StubHTTPClient(response=_status_response(429))  # type: ignore[assignment]
+
+    decision = client.check("read:data", session_id="sess-1", tool_calls=[])
+
+    assert decision.is_block
+    assert decision.reason == "enforcer rate limited (status=429)"
+    # The server did not count the call: its usage goes with the next one.
+    assert usage.take_pending_usage() == {"prompt_tokens": 4, "completion_tokens": 1}
+
+
+@pytest.mark.parametrize("fail_open", [True, False])
+async def test_rate_limited_blocks_whatever_the_fail_open_setting_async(fail_open: bool) -> None:
+    client = EnforcerClient(_config(fail_open=fail_open))
+    client._async_http = _AsyncStubHTTPClient(response=_status_response(429))  # type: ignore[assignment]
+
+    decision = await client.acheck("read:data", session_id="sess-1", tool_calls=[])
+
+    assert decision.is_block
+    assert decision.reason == "enforcer rate limited (status=429)"
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_fail_open_in_code_still_allows_on_5xx(status: int) -> None:
+    client = EnforcerClient(_config(fail_open=True))
+    client._http = _StubHTTPClient(response=_status_response(status))  # type: ignore[assignment]
+
+    decision = client.check("read:data", session_id="sess-1", tool_calls=[])
+
+    assert decision.is_allow
+    assert decision.reason == f"enforcer unavailable (status={status}, fail-open)"
+
+
+@pytest.mark.parametrize("value", ["true", "1", "yes", "on"])
+def test_the_environment_cannot_turn_fail_open_on(value: str, monkeypatch, caplog) -> None:
+    enforcer_client._reset_capability_cache()
+    monkeypatch.setenv("THOTH_FAIL_OPEN", value)
+    config = _config(fail_open=False)
+    assert config.resolved_fail_open is False
+
+    with caplog.at_level("WARNING", logger="thoth"):
+        client = EnforcerClient(config)
+        EnforcerClient(config)
+    warnings = [record for record in caplog.records if "THOTH_FAIL_OPEN" in record.getMessage()]
+    assert len(warnings) == 1
+    assert "no longer honoured" in warnings[0].getMessage()
+
+    client._http = _StubHTTPClient(exc=httpx.ConnectError("refused"))  # type: ignore[assignment]
+    assert client.check("read:data", session_id="sess-1", tool_calls=[]).is_block
+    client._http = _StubHTTPClient(response=_status_response(503))  # type: ignore[assignment]
+    assert client.check("read:data", session_id="sess-1", tool_calls=[]).is_block
+    enforcer_client._reset_capability_cache()
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off"])
+def test_the_environment_cannot_turn_fail_open_off(value: str, monkeypatch) -> None:
+    monkeypatch.setenv("THOTH_FAIL_OPEN", value)
+    config = _config(fail_open=True)
+    assert config.resolved_fail_open is True
+
+    client = EnforcerClient(config)
+    client._http = _StubHTTPClient(exc=httpx.ConnectError("refused"))  # type: ignore[assignment]
+
+    assert client.check("read:data", session_id="sess-1", tool_calls=[]).is_allow
+
+
+def test_no_fail_open_warning_when_the_variable_is_unset(monkeypatch, caplog) -> None:
+    enforcer_client._reset_capability_cache()
+    monkeypatch.delenv("THOTH_FAIL_OPEN", raising=False)
+
+    with caplog.at_level("WARNING", logger="thoth"):
+        EnforcerClient(_config(fail_open=False))
+
+    assert "THOTH_FAIL_OPEN" not in caplog.text

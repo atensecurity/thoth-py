@@ -4,6 +4,20 @@ All notable changes to `atensec-thoth` are documented in this file.
 
 ## Unreleased
 
+### Changed
+
+- **Upgrade note: fail-open is now set in code only.** The SDK no longer reads `THOTH_FAIL_OPEN`. If
+  you turned fail-open on with that variable, set it in code: `fail_open=True`. If the variable is
+  set, the SDK logs one warning, and enforcer failures block unless fail-open is set in code. The
+  default is unchanged: off.
+- **Upgrade note: a rate-limited check (HTTP 429) now blocks the call, whether or not fail-open is
+  on.** The reason is `enforcer rate limited (status=429)`. Fail-open still covers network errors,
+  timeouts and 5xx responses. Treat the refusal as temporary and retry the call later.
+- **Upgrade note: the SDK no longer reads `THOTH_MOCK_MODE`.** The LangGraph integration always
+  sends each tool call to Thoth. If the variable is set, the SDK logs one warning. To run an example
+  or a test without a Thoth service, call `thoth.testing.instrument_langgraph_with_mocks(...)` in
+  your code. It decides locally, records nothing and does not enforce policy.
+
 ## 0.9.1 - 2026-11-29
 
 Requires platform: v0.6.44
@@ -170,7 +184,7 @@ Requires platform: v0.6.44
   cannot be reached. Authentication failures always block.
 - Added LangGraph instrumentation APIs: `instrument_langgraph()`, `instrument_tool_node()` and
   `@thoth_graph`.
-- Added mock mode (`THOTH_MOCK_MODE=true`) for local development without a live Thoth service.
+- Added a local development mode.
 - Added `ThothDeferredError`, raised for a deferred call without executing the tool.
 - Fixed wrapping of callable-only tool entries and LangChain-style duck-typed tools, so they are
   governed.

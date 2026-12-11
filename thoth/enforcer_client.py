@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import threading
 import time
 from typing import Any
@@ -255,7 +256,7 @@ def _allowed_with_reason(reason: str) -> EnforcementDecision:
 def _parse_decision(resp: httpx.Response, tool_name: str) -> EnforcementDecision:
     """Read a 2xx enforce response. A body the SDK cannot read is a contract failure, not an outage.
 
-    fail_open covers enforcer infrastructure failures only (network, 429, 5xx), so an unreadable
+    fail_open covers enforcer infrastructure failures only (network, timeouts, 5xx), so an unreadable
     success response blocks in both modes. The body is never logged: it can hold arbitrary content.
     """
     try:
@@ -287,14 +288,29 @@ def _unbuildable_request(exc: Exception, usage: dict[str, Any] | None, tool_name
 
 
 def _status_block_reason(status_code: int) -> str:
-    """429 and 5xx are an outage, not a rejection of the request."""
-    if _is_retryable_status(status_code):
+    """5xx is an outage and 429 a refusal to decide; neither is a rejection of the request."""
+    if status_code == 429:
+        return "enforcer rate limited (status=429)"
+    if _is_outage_status(status_code):
         return f"enforcer unavailable (status={status_code})"
     return f"enforcer rejected request (status={status_code})"
 
 
 def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or status_code >= 500
+
+
+def _is_outage_status(status_code: int) -> bool:
+    """What fail-open covers. A 429 is not an outage: it blocks whatever the fail-open setting."""
+    return status_code >= 500
+
+
+def _warn_fail_open_env_ignored() -> None:
+    if (os.getenv("THOTH_FAIL_OPEN") or "").strip():
+        _warn_once(
+            "fail-open-env",
+            "thoth: THOTH_FAIL_OPEN is set but is no longer honoured; enforcer failures block unless fail-open is set in code (fail_open=True)",
+        )
 
 
 _billing_logged: set[str] = set()
@@ -344,6 +360,7 @@ class EnforcerClient:
         thoth.init(), one per user and session; they must already carry the
         key and enforcer URL (see enforcer_http_clients)."""
         configure_thoth_logging_from_env()
+        _warn_fail_open_env_ignored()
         self._config = config
         # Resolved once: the handler is immutable, so concurrent calls share it.
         self._data_handling = config.data_handling
@@ -606,9 +623,9 @@ class EnforcerClient:
                 return billing
             detail = extract_http_error_detail(response)
             hint = auth_failure_hint(response.status_code, detail)
-            if self._config.resolved_fail_open and _is_retryable_status(response.status_code):
+            if self._config.resolved_fail_open and _is_outage_status(response.status_code):
                 logger.warning(
-                    "thoth: enforcer returned retryable status=%s, fail-open fallback to ALLOW for tool=%s detail=%s",
+                    "thoth: enforcer returned status=%s, fail-open fallback to ALLOW for tool=%s detail=%s",
                     response.status_code,
                     tool_name,
                     detail,
@@ -688,9 +705,9 @@ class EnforcerClient:
                 return billing
             detail = extract_http_error_detail(response)
             hint = auth_failure_hint(response.status_code, detail)
-            if self._config.resolved_fail_open and _is_retryable_status(response.status_code):
+            if self._config.resolved_fail_open and _is_outage_status(response.status_code):
                 logger.warning(
-                    "thoth: enforcer returned retryable status=%s (async), fail-open fallback to ALLOW for tool=%s detail=%s",
+                    "thoth: enforcer returned status=%s (async), fail-open fallback to ALLOW for tool=%s detail=%s",
                     response.status_code,
                     tool_name,
                     detail,

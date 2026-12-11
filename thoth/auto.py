@@ -67,7 +67,7 @@ Frameworks governed (more follow):
 Every call is sent to Thoth before the tool runs, and the server decides:
 whether the agent observes or enforces is set there, per agent, never here.
 A refusal raises ThothPolicyViolation instead of running the tool, failures
-are fail-closed unless THOTH_FAIL_OPEN is set, and no route to the original
+are fail-closed (fail-open is set in code only), and no route to the original
 tool remains. ``approved_scope`` is optional: without it an agent should stay
 in observe until an admin confirms its tools, because in enforce mode a call
 with no risk score and no approved scope is held for approval.

@@ -162,8 +162,9 @@ class ThothConfig(BaseModel):
     # Optional per-action attestation identifier for independent action
     # attestation workflows. Defaults to a generated UUID per tool call.
     action_attestation_id: str | None = None
-    # When enabled, enforcer transport/availability failures return ALLOW
-    # instead of BLOCK. Auth failures still block.
+    # When enabled, enforcer transport failures, timeouts and 5xx return ALLOW
+    # instead of BLOCK. Auth failures and rate limiting (429) still block.
+    # Set in code only: the THOTH_FAIL_OPEN variable is not read.
     fail_open: bool = False
     # Optional outbound webhook URL for BLOCK/STEP_UP human explanation delivery.
     # SDK sends notifications asynchronously and never blocks tool execution.
@@ -248,11 +249,8 @@ class ThothConfig(BaseModel):
 
     @property
     def resolved_fail_open(self) -> bool:
-        """Fail-open switch: THOTH_FAIL_OPEN env var > config field."""
-        override = os.getenv("THOTH_FAIL_OPEN")
-        if override is None:
-            return self.fail_open
-        return override.strip().lower() in {"1", "true", "yes", "on"}
+        """Fail-open switch. Set in code only: the THOTH_FAIL_OPEN variable is not read."""
+        return self.fail_open
 
 
 class EnforcementDecision(BaseModel):

@@ -312,7 +312,6 @@ def test_unresolved_approval_never_executes(runtime, path, hold_token):
 @pytest.mark.asyncio
 async def test_fallback_with_real_enforcer_http_client(decision, echo, monkeypatch):
     monkeypatch.delenv("THOTH_API_URL", raising=False)
-    monkeypatch.delenv("THOTH_MOCK_MODE", raising=False)
     effects = []
 
     def execute(text: str) -> str:

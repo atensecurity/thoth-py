@@ -651,8 +651,10 @@ The enforcer returns one of five decisions for each tool call:
 | `BLOCK` | Call violates policy. | `ThothPolicyViolation` is raised before the tool executes. |
 
 By default, enforcer errors (for example, network timeout or 5xx) fail closed: the SDK treats them
-as `BLOCK` and raises `ThothPolicyViolation`. Set `fail_open=True` (or `THOTH_FAIL_OPEN=true`) to
-allow on transport/availability failures (network, 429, 5xx). Authentication/ingress failures
+as `BLOCK` and raises `ThothPolicyViolation`. Set `fail_open=True` in code to
+allow on transport/availability failures (network errors, timeouts, 5xx). The `THOTH_FAIL_OPEN`
+variable is not read. A rate-limited check (HTTP 429) always blocks, with the reason
+`enforcer rate limited (status=429)`. Authentication/ingress failures
 remain blocked and include diagnostic hints in logs.
 
 When your workspace has used its governed actions for the period, its trial has ended, or its
@@ -891,7 +893,7 @@ returned an argument rewrite although arguments were withheld, which points to a
 | `task_context` | `dict[str, Any]` | `{}` | Delegation/task metadata included in enforcement payload + events. |
 | `environment` | `str` | `"prod"` | Environment selector included in `/v1/enforce` payload. |
 | `enforcement_trace_id` | `str \| None` | `None` | Optional explicit trace ID; falls back to `session_id`. |
-| `fail_open` | `bool` | `False` | Allow on enforcer infrastructure failures (`network`, `429`, `5xx`). Auth failures still block. |
+| `fail_open` | `bool` | `False` | Allow on enforcer infrastructure failures (`network`, `timeout`, `5xx`). Set in code only. Auth failures and rate limiting (`429`) still block. |
 | `data_handling_tool_arguments` | `str \| None` | `$THOTH_DATA_HANDLING_TOOL_ARGUMENTS` | `hash`, `redact` or `drop` tool-argument values before sending. Unset sends them as before. See [Withholding Values From Thoth](#withholding-values-from-thoth). |
 | `data_handling_prompts` | `str \| None` | `$THOTH_DATA_HANDLING_PROMPTS` | `hash` or `drop` prompt-bearing text in the context dicts. |
 | `data_handling_salt` | `str \| None` | `$THOTH_DATA_HANDLING_SALT` | Client-held salt for `hash`; random per process when unset. Never sent. |
@@ -905,7 +907,6 @@ returned an argument rewrite although arguments were withheld, which points to a
 | `THOTH_EVENT_INGEST_TOKEN` | Optional dedicated telemetry token for `/v1/events/batch` (`X-Thoth-Event-Ingest-Token` header). |
 | `THOTH_API_URL` | Tenant API base URL for both event ingestion and policy checks. Defaults to `https://api.atensecurity.com` (trial and self-serve); Enterprise example: `https://enforce.<tenant>.<apex-domain>` |
 | `THOTH_ENVIRONMENT` | Optional environment selector (`prod`, `staging`, `dev`, etc.) sent to the enforcer payload. |
-| `THOTH_FAIL_OPEN` | Optional fail-open switch (`true/false`). When true, enforcer `network/429/5xx` failures return `ALLOW`; auth failures still block. |
 | `THOTH_DATA_HANDLING_TOOL_ARGUMENTS` | Optional `hash`, `redact` or `drop`: withhold tool-argument values from Thoth (see above). |
 | `THOTH_DATA_HANDLING_PROMPTS` | Optional `hash` or `drop` for prompt-bearing context text. |
 | `THOTH_DATA_HANDLING_SALT` | Optional salt for `hash`; random per process when unset. |

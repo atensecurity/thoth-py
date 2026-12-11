@@ -6,14 +6,12 @@ and LangChain/LangGraph tool lists.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 import functools
 import importlib
 import inspect
 import logging
 import os
-import time
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Callable, ParamSpec, TypeVar
 import uuid
@@ -39,6 +37,8 @@ from thoth.tracer import ARGS_WITHHELD_NOTE, ModifiedArgumentsNotApplicableError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from thoth.testing import MockEnforcerClient, MockStepUpClient, NoopEmitter
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -274,151 +274,14 @@ def _bind_action_decision(tool_name: str, decision: EnforcementDecision, action_
     return decision.model_copy(update={"action_attestation_id": action_attestation_id})
 
 
-def _should_step_up_for_phi(tool_name: str, data_classification: str | None) -> bool:
-    if str(data_classification or "").strip().upper() != "PHI":
-        return False
-    lowered = tool_name.lower()
-    return any(token in lowered for token in ("write", "delete", "modify", "export"))
-
-
-class _MockEnforcerClient:
-    def __init__(self, config: ThothConfig, hold_decisions: dict[str, EnforcementDecision]) -> None:
-        self._config = config
-        self._hold_decisions = hold_decisions
-
-    def _decision(self, tool_name: str, session_id: str) -> EnforcementDecision:
-        in_scope = tool_name in self._config.approved_scope
-        trace_id = self._config.enforcement_trace_id or session_id
-        violation_id = f"vio_mock_{uuid.uuid4().hex[:12]}"
-
-        if _should_step_up_for_phi(tool_name, self._config.data_classification):
-            hold_token = f"tok_phi_{uuid.uuid4().hex[:12]}"
-            allow = EnforcementDecision(
-                decision=DecisionType.ALLOW,
-                reason="mock step-up approved",
-                authorization_decision="ALLOW",
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_step_up_approved",
-                latency_ms=2000.0,
-            )
-            self._hold_decisions[hold_token] = allow
-            return EnforcementDecision(
-                decision=DecisionType.STEP_UP,
-                reason="mock PHI minimum-necessary step-up",
-                authorization_decision="STEP_UP",
-                hold_token=hold_token,
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_phi_step_up",
-                latency_ms=5.0,
-            )
-
-        if in_scope:
-            return EnforcementDecision(
-                decision=DecisionType.ALLOW,
-                reason="mock allow: in approved scope",
-                authorization_decision="ALLOW",
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_scope_allow",
-                latency_ms=5.0,
-            )
-
-        mode = self._config.enforcement
-        if mode == EnforcementMode.OBSERVE:
-            return EnforcementDecision(
-                decision=DecisionType.ALLOW,
-                reason="mock observe allow: out of scope",
-                authorization_decision="ALLOW",
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_observe_allow",
-                latency_ms=5.0,
-            )
-
-        if mode in {EnforcementMode.STEP_UP, EnforcementMode.PROGRESSIVE}:
-            hold_token = f"tok_step_up_{uuid.uuid4().hex[:12]}"
-            allow = EnforcementDecision(
-                decision=DecisionType.ALLOW,
-                reason="mock step-up approved",
-                authorization_decision="ALLOW",
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_step_up_approved",
-                latency_ms=2000.0,
-            )
-            self._hold_decisions[hold_token] = allow
-            return EnforcementDecision(
-                decision=DecisionType.STEP_UP,
-                reason="mock out-of-scope step-up",
-                authorization_decision="STEP_UP",
-                hold_token=hold_token,
-                enforcement_trace_id=trace_id,
-                decision_reason_code="mock_scope_step_up",
-                latency_ms=5.0,
-            )
-
-        return EnforcementDecision(
-            decision=DecisionType.BLOCK,
-            reason="mock block: tool not in approved scope",
-            authorization_decision="BLOCK",
-            violation_id=violation_id,
-            enforcement_trace_id=trace_id,
-            decision_reason_code="mock_scope_block",
-            latency_ms=5.0,
-        )
-
-    def check(
-        self,
-        tool_name: str,
-        session_id: str,
-        tool_calls: list[str],
-        tool_args: dict[str, Any] | None = None,
-        action_attestation_id: str | None = None,
-    ) -> EnforcementDecision:
-        del tool_calls, tool_args, action_attestation_id
-        return self._decision(tool_name, session_id)
-
-    async def acheck(
-        self,
-        tool_name: str,
-        session_id: str,
-        tool_calls: list[str],
-        tool_args: dict[str, Any] | None = None,
-        action_attestation_id: str | None = None,
-    ) -> EnforcementDecision:
-        del tool_calls, tool_args, action_attestation_id
-        return self._decision(tool_name, session_id)
-
-
-class _MockStepUpClient:
-    def __init__(self, hold_decisions: dict[str, EnforcementDecision]) -> None:
-        self._hold_decisions = hold_decisions
-
-    def wait(self, hold_token: str) -> EnforcementDecision:
-        time.sleep(2.0)
-        return self._hold_decisions.get(
-            hold_token,
-            EnforcementDecision(decision=DecisionType.BLOCK, reason="mock step-up token not found"),
-        )
-
-    async def await_decision(self, hold_token: str) -> EnforcementDecision:
-        await asyncio.sleep(2.0)
-        return self._hold_decisions.get(
-            hold_token,
-            EnforcementDecision(decision=DecisionType.BLOCK, reason="mock step-up token not found"),
-        )
-
-
-class _NoopEmitter:
-    def emit(self, event: BehavioralEvent) -> None:
-        del event
-
-
 class _LangGraphRuntime:
     def __init__(
         self,
         config: ThothConfig,
         session: SessionContext,
-        emitter: HttpEmitter | _NoopEmitter,
-        enforcer: EnforcerClient | _MockEnforcerClient,
-        step_up: StepUpClient | _MockStepUpClient,
+        emitter: HttpEmitter | NoopEmitter,
+        enforcer: EnforcerClient | MockEnforcerClient,
+        step_up: StepUpClient | MockStepUpClient,
     ) -> None:
         configure_thoth_logging_from_env()
         self._config = config
@@ -871,6 +734,21 @@ class _LangGraphRuntime:
         )
 
 
+_mock_mode_warned = False
+
+
+def _warn_mock_mode_env_ignored() -> None:
+    """THOTH_MOCK_MODE once swapped in local mock clients. It is no longer read; say so once."""
+    global _mock_mode_warned
+    if _mock_mode_warned or not os.getenv("THOTH_MOCK_MODE", "").strip():
+        return
+    _mock_mode_warned = True
+    logger.warning(
+        "thoth: THOTH_MOCK_MODE is set but is no longer honoured; enforcement is live and every tool call is sent to Thoth. "
+        "For local runs without a Thoth service, call thoth.testing.instrument_langgraph_with_mocks in code."
+    )
+
+
 def _coerce_task_context(task_context: str | dict[str, Any] | None) -> dict[str, Any]:
     if task_context is None:
         return {}
@@ -929,30 +807,17 @@ def _build_runtime(
     session = SessionContext(config, session_id=session_id)
     _CURRENT_SESSION.set(session)
 
-    mock_mode = os.getenv("THOTH_MOCK_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
-    if mock_mode:
-        emitter: HttpEmitter | _NoopEmitter = _NoopEmitter()
-    else:
-        emitter = HttpEmitter(
-            api_url=config.resolved_api_url,
-            api_key=resolved_api_key or "",
-            event_ingest_token=config.resolved_event_ingest_token,
-        )
-
-    if mock_mode:
-        hold_decisions: dict[str, EnforcementDecision] = {}
-        enforcer: EnforcerClient | _MockEnforcerClient = _MockEnforcerClient(config, hold_decisions)
-        step_up: StepUpClient | _MockStepUpClient = _MockStepUpClient(hold_decisions)
-    else:
-        enforcer = EnforcerClient(config)
-        step_up = StepUpClient(config)
-
+    _warn_mock_mode_env_ignored()
     return _LangGraphRuntime(
         config=config,
         session=session,
-        emitter=emitter,
-        enforcer=enforcer,
-        step_up=step_up,
+        emitter=HttpEmitter(
+            api_url=config.resolved_api_url,
+            api_key=resolved_api_key or "",
+            event_ingest_token=config.resolved_event_ingest_token,
+        ),
+        enforcer=EnforcerClient(config),
+        step_up=StepUpClient(config),
     )
 
 
@@ -1068,6 +933,16 @@ def _instrument_tool_list(tools: list[Callable[..., Any]], runtime: _LangGraphRu
     return governed
 
 
+def _instrument_with_runtime(graph_or_tools: Any, runtime: _LangGraphRuntime) -> Any:
+    if isinstance(graph_or_tools, list):
+        return _instrument_tool_list(graph_or_tools, runtime)
+    state_graph_type, compiled_graph_type, _ = _require_langgraph()
+    if isinstance(graph_or_tools, (state_graph_type, compiled_graph_type)):
+        return _instrument_graph(graph_or_tools, runtime)
+
+    raise TypeError("graph_or_tools must be a StateGraph, CompiledStateGraph, or list of callables/tools")
+
+
 def instrument_langgraph(
     graph_or_tools: Any,
     *,
@@ -1119,7 +994,7 @@ def instrument_langgraph(
         - list in -> list out
     """
 
-    state_graph_type, compiled_graph_type, _ = _require_langgraph()
+    _require_langgraph()
     runtime = _build_runtime(
         agent_id=agent_id,
         approved_scope=approved_scope,
@@ -1142,14 +1017,7 @@ def instrument_langgraph(
         data_handling_salt=data_handling_salt,
     )
 
-    if isinstance(graph_or_tools, list):
-        return _instrument_tool_list(graph_or_tools, runtime)
-    if isinstance(graph_or_tools, state_graph_type):
-        return _instrument_graph(graph_or_tools, runtime)
-    if isinstance(graph_or_tools, compiled_graph_type):
-        return _instrument_graph(graph_or_tools, runtime)
-
-    raise TypeError("graph_or_tools must be a StateGraph, CompiledStateGraph, or list of callables/tools")
+    return _instrument_with_runtime(graph_or_tools, runtime)
 
 
 def instrument_tool_node(

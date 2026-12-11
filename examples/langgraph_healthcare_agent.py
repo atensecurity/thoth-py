@@ -1,18 +1,24 @@
 """Reference LangGraph healthcare workflow with first-class Thoth instrumentation.
 
-Run:
-    THOTH_MOCK_MODE=true python langgraph_healthcare_agent.py
+Run against Thoth (THOTH_API_KEY, THOTH_API_URL and THOTH_TENANT_ID set):
+    python langgraph_healthcare_agent.py
+
+Run without a Thoth service, using the local mock clients in thoth.testing:
+    python langgraph_healthcare_agent.py --mock
+
+With --mock nothing is sent to Thoth, nothing is recorded and no policy is enforced.
 
 Optional env vars:
-    THOTH_API_URL        (default: https://enforcer.mock.local)
-    THOTH_API_KEY        (optional in mock mode)
+    THOTH_API_URL        (default: the hosted Thoth API)
+    THOTH_API_KEY        (not used with --mock)
     THOTH_TENANT_ID      (default: abridge)
     THOTH_USER_ID        (default: clinician@example.com)
-    THOTH_ENFORCEMENT    (default: step_up in mock mode, block otherwise)
+    THOTH_ENFORCEMENT    (default: step_up with --mock, block otherwise)
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import uuid
@@ -33,15 +39,17 @@ from langchain_core.tools import tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from thoth import ThothPolicyViolation
+from thoth.testing import instrument_langgraph_with_mocks
 
 
 @dataclass(frozen=True)
 class RuntimeSettings:
     tenant_id: str
     user_id: str
-    api_url: str
+    api_url: str | None
     api_key: str | None
     enforcement: str
+    mock: bool
 
 
 class AgentState(MessagesState):
@@ -104,15 +112,15 @@ def write_to_ehr(patient_id: str, note: str, visit_id: str) -> dict[str, Any]:
     }
 
 
-def build_settings() -> RuntimeSettings:
-    mock_mode = os.getenv("THOTH_MOCK_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
-    enforcement_default = "step_up" if mock_mode else "block"
+def build_settings(*, mock: bool) -> RuntimeSettings:
+    enforcement_default = "step_up" if mock else "block"
     return RuntimeSettings(
         tenant_id=os.getenv("THOTH_TENANT_ID", "abridge").strip() or "abridge",
         user_id=os.getenv("THOTH_USER_ID", "clinician@example.com").strip() or "clinician@example.com",
-        api_url=os.getenv("THOTH_API_URL", "https://enforcer.mock.local").strip() or "https://enforcer.mock.local",
+        api_url=(os.getenv("THOTH_API_URL") or "").strip() or None,
         api_key=(os.getenv("THOTH_API_KEY") or "").strip() or None,
         enforcement=(os.getenv("THOTH_ENFORCEMENT") or enforcement_default).strip().lower(),
+        mock=mock,
     )
 
 
@@ -218,24 +226,40 @@ def build_graph(settings: RuntimeSettings):
         write_to_ehr,
     ]
 
-    governed_tools = thoth.instrument_langgraph(
-        tools,
-        agent_id="healthcare-workflow",
-        approved_scope=[
-            "retrieve_patient_record",
-            "check_clinical_formulary",
-            "generate_clinical_note",
-        ],
-        tenant_id=settings.tenant_id,
-        user_id=settings.user_id,
-        enforcement=settings.enforcement,
-        api_key=settings.api_key,
-        api_url=settings.api_url,
-        session_intent="clinical-workflow-automation",
-        purpose="clinical-documentation",
-        data_classification="PHI",
-        task_context="Abridge SWAT LangGraph workflow",
-    )
+    approved_scope = [
+        "retrieve_patient_record",
+        "check_clinical_formulary",
+        "generate_clinical_note",
+    ]
+    if settings.mock:
+        # Local mock clients: no call reaches Thoth and no policy is enforced.
+        governed_tools = instrument_langgraph_with_mocks(
+            tools,
+            agent_id="healthcare-workflow",
+            approved_scope=approved_scope,
+            tenant_id=settings.tenant_id,
+            user_id=settings.user_id,
+            enforcement=settings.enforcement,
+            session_intent="clinical-workflow-automation",
+            purpose="clinical-documentation",
+            data_classification="PHI",
+            task_context="Abridge SWAT LangGraph workflow",
+        )
+    else:
+        governed_tools = thoth.instrument_langgraph(
+            tools,
+            agent_id="healthcare-workflow",
+            approved_scope=approved_scope,
+            tenant_id=settings.tenant_id,
+            user_id=settings.user_id,
+            enforcement=settings.enforcement,
+            api_key=settings.api_key,
+            api_url=settings.api_url,
+            session_intent="clinical-workflow-automation",
+            purpose="clinical-documentation",
+            data_classification="PHI",
+            task_context="Abridge SWAT LangGraph workflow",
+        )
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", planner_node)
@@ -247,7 +271,9 @@ def build_graph(settings: RuntimeSettings):
 
 
 def main() -> None:
-    settings = build_settings()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--mock", action="store_true", help="use the local mock clients in thoth.testing; nothing is sent to Thoth")
+    settings = build_settings(mock=parser.parse_args().mock)
     print("== Thoth LangGraph Healthcare Agent ==")
     print(
         json.dumps(
@@ -256,7 +282,7 @@ def main() -> None:
                 "user_id": settings.user_id,
                 "api_url": settings.api_url,
                 "enforcement": settings.enforcement,
-                "mock_mode": os.getenv("THOTH_MOCK_MODE", "false"),
+                "mock": settings.mock,
             },
             indent=2,
         )
@@ -295,7 +321,7 @@ def main() -> None:
     print(f"- write_to_ehr calls: {write_calls}")
     print(f"- violations blocked/raised: {violations}")
     if settings.enforcement == "step_up":
-        print("- step_up expected for write_to_ehr in mock mode")
+        print("- step_up expected for write_to_ehr with --mock")
 
 
 if __name__ == "__main__":
