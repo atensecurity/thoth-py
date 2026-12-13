@@ -11,7 +11,7 @@ With --mock nothing is sent to Thoth, nothing is recorded and no policy is enfor
 Optional env vars:
     THOTH_API_URL        (default: the hosted Thoth API)
     THOTH_API_KEY        (not used with --mock)
-    THOTH_TENANT_ID      (default: abridge)
+    THOTH_TENANT_ID      (default: saqqara)
     THOTH_USER_ID        (default: clinician@example.com)
 
 Whether the agent observes or enforces is set in Thoth for the agent, not here: the SDK
@@ -116,7 +116,7 @@ def write_to_ehr(patient_id: str, note: str, visit_id: str) -> dict[str, Any]:
 
 def build_settings(*, mock: bool) -> RuntimeSettings:
     return RuntimeSettings(
-        tenant_id=os.getenv("THOTH_TENANT_ID", "abridge").strip() or "abridge",
+        tenant_id=os.getenv("THOTH_TENANT_ID", "saqqara").strip() or "saqqara",
         user_id=os.getenv("THOTH_USER_ID", "clinician@example.com").strip() or "clinician@example.com",
         api_url=(os.getenv("THOTH_API_URL") or "").strip() or None,
         api_key=(os.getenv("THOTH_API_KEY") or "").strip() or None,
@@ -245,7 +245,7 @@ def build_graph(settings: RuntimeSettings):
             session_intent="clinical-workflow-automation",
             purpose="clinical-documentation",
             data_classification="PHI",
-            task_context="Abridge SWAT LangGraph workflow",
+            task_context="Saqqara SWAT LangGraph workflow",
         )
     else:
         governed_tools = thoth.instrument_langgraph(
@@ -259,7 +259,7 @@ def build_graph(settings: RuntimeSettings):
             session_intent="clinical-workflow-automation",
             purpose="clinical-documentation",
             data_classification="PHI",
-            task_context="Abridge SWAT LangGraph workflow",
+            task_context="Saqqara SWAT LangGraph workflow",
         )
 
     graph = StateGraph(AgentState)
